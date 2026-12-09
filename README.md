@@ -56,7 +56,9 @@ REQUEST_ID='替换为响应中的 request_id'
 uv run --locked python -m video_player replay "$REQUEST_ID"
 ```
 
-输出为 JSON，`items` 按当时返回的顺序列出展示项、起播点和广告身份。确认回看的决策记录 `decision.rule = "tutorial_rewatch"` 与实际采用的 `rewatch_event_id`。上报超时的路径记录 `search_return_default`。若该回看在决策创建后才收到，`late_rewatch_events` 可看到其收发时间，原顺序和决策依据仍由保存的快照给出。浏览器测试在临时 schema 内调用同一回放命令并断言这两种结果。
+输出为 JSON，`items` 按当时返回的顺序列出展示项、起播点和广告身份。采用回看的决策记录 `decision.rule = "tutorial_rewatch"` 与实际采用的 `rewatch_event_id`，默认决策记录 `search_return_default`。
+
+新的搜后推荐在 `decision.feedback` 保存读取开始时间和同一条 PostgreSQL 查询实际看到的回看事件 ID。已发生、但在这次查询中尚不可见的回看列入 `late_rewatch_events`，其中包括已写入但仍未提交的事件。旧快照仍可回放，对迟到反馈沿用按收发时间估算的口径。
 
 ## 接口与本地规则
 
