@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from fractions import Fraction
+from math import ceil, floor
 import re
 import unicodedata
 
@@ -6,9 +8,15 @@ import unicodedata
 _DIGITS = "零一二三四五六七八九"
 _COUNT = r"[0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十百]+"
 _UNIT = {"小时": 3_600_000, "分钟": 60_000, "分": 60_000, "秒": 1000}
+_SECONDS = rf"(?:{_COUNT})\s*秒"
+_MINUTES = rf"(?:{_COUNT})\s*分(?:钟)?(?:\s*半|\s*{_SECONDS})?"
+_HOURS = rf"(?:{_COUNT})\s*小时(?:\s*半|\s*{_MINUTES}|\s*{_SECONDS})?"
 _DURATION = re.compile(
     rf"(?:(?P<before>不超过|最多|少于|不到|低于)\s*)?"
-    rf"(?P<count>{_COUNT})\s*(?P<unit>小时|分钟|分|秒)\s*(?P<after>之?以内|之?内|以下)?"
+    rf"(?P<value>{_HOURS}|{_MINUTES}|{_SECONDS})\s*(?P<after>之?以内|之?内|以下)?"
+)
+_DURATION_COMPONENT = re.compile(
+    rf"(?P<count>{_COUNT})\s*(?P<unit>小时|分钟|分|秒)(?P<half>\s*半)?"
 )
 _FACTS = {
     "wind_rating": (r"抗风等级|防风等级|(?:扛|抗|耐|挡|抵御).{0,5}(?:级风|多大.{0,2}风)|几级风",
@@ -68,10 +76,17 @@ def prepare(query):
         before, after = match["before"], match["after"]
         if not (before or after):
             return match[0]
-        count = match["count"]
-        number = float(count) if count[0].isascii() else _chinese_integer(count)
+        milliseconds = 0
+        for component in _DURATION_COMPONENT.finditer(match["value"]):
+            count = component["count"]
+            number = Fraction(count) if count.isascii() else _chinese_integer(count)
+            unit = _UNIT[component["unit"]]
+            milliseconds += number * unit
+            if component["half"]:
+                milliseconds += unit // 2
         exclusive = before in {"少于", "不到", "低于"}
-        maxima.append(min(2_147_483_647, int(number * _UNIT[match["unit"]]) - exclusive))
+        cap = ceil(milliseconds) - 1 if exclusive else floor(milliseconds)
+        maxima.append(min(2_147_483_647, cap))
         return " "
 
     retrieval = _DURATION.sub(duration, normalized).strip()
