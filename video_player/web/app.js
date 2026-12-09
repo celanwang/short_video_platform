@@ -131,7 +131,8 @@ async function loadFeed({restore = null, source = null, settle = false} = {}) {
     if (version !== generation) return;
     const current = playback.entry;
     if (current) {
-      queue = queue.concat(response.items.filter(item => item.video_id !== current.video_id));
+      queue = queue.concat(response.items.filter(item =>
+        item.video_id !== current.video_id || item.ad?.creative_id !== current.ad?.creative_id));
     } else {
       queue = response.items;
       index = 0;
@@ -155,12 +156,20 @@ function renderResults(items) {
   for (const item of items) {
     const li = document.createElement("li");
     const button = document.createElement("button");
-    const name = document.createElement("span");
+    const description = document.createElement("span");
     const timestamp = document.createElement("span");
     button.type = "button";
-    name.textContent = item.title;
+    description.className = "result-title";
+    if (item.ad) {
+      const badge = document.createElement("span");
+      badge.className = "ad result-ad";
+      badge.textContent = item.ad.label;
+      description.append(badge);
+    }
+    description.append(item.title);
+    timestamp.className = "result-time";
     timestamp.textContent = formatTime(item.start_ms);
-    button.append(name, timestamp);
+    button.append(description, timestamp);
     button.addEventListener("click", () => {
       if (playback.entry?.entry_id === item.entry_id) return;
       results.querySelector("[aria-current]")?.removeAttribute("aria-current");

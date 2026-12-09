@@ -101,6 +101,34 @@ def test_ad_token_attribution_and_rejection_after_previous_insert(client):
     assert send(client, natural_watch, event(natural, "ended")).status_code == 204
 
 
+def test_same_video_can_be_organic_or_sponsored_with_distinct_entries(client):
+    query = {"query": "装备包"}
+    first = post_list(client, "search", "kit-search", query).raise_for_status().json()
+    second = post_list(client, "search", "new-kit-search", query).raise_for_status().json()
+    sponsored, organic = first["items"]
+    assert sponsored["video_id"] == organic["video_id"] == "B"
+    assert sponsored["play_url"] == organic["play_url"]
+    assert sponsored["entry_id"] != organic["entry_id"]
+    assert sponsored["ad"]["creative_id"] == "camp-kit"
+    assert "ad" not in organic
+    assert post_list(client, "search", "kit-search", query).json() == first
+
+    token = sponsored["ad"]["token"]
+    other_sponsored = second["items"][0]
+    assert other_sponsored["ad"]["creative_id"] == "camp-kit"
+    assert other_sponsored["ad"]["token"] != token
+    assert send(client, event(organic, "ad_click", ad_token=token)).status_code == 403
+    assert send(client, event(other_sponsored, "ad_click", ad_token=token)).status_code == 403
+    assert stored_events(first["request_id"]) == stored_events(second["request_id"]) == []
+
+    watch = event(organic, "watch", from_ms=0, to_ms=1_000)
+    click = event(sponsored, "ad_click", ad_token=token)
+    assert send(client, watch, click).status_code == 204
+    assert {(row["position"], row["type"]) for row in stored_events(first["request_id"])} == {
+        (2, "watch"), (1, "ad_click"),
+    }
+
+
 def test_session_and_position_checks_reject_whole_batch(client):
     initial = post_list(client, "feed", "first", {}).raise_for_status().json()
     entry = initial["items"][0]

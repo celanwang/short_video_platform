@@ -236,6 +236,40 @@ def test_timed_out_report_retries_same_event_after_fallback(base_url, page):
     expect(page.locator("#next-title")).to_have_text("外帐搭法对比")
 
 
+def test_search_marks_sponsored_placement_before_playback(base_url, page):
+    initial_feed(page, base_url)
+    search = open_search(page, "装备包")
+    sponsored, organic = search["items"]
+    assert sponsored["video_id"] == organic["video_id"] == "B"
+    results = page.locator("#results li")
+    expect(results).to_have_count(2)
+    expect(results.nth(0).locator(".ad")).to_have_text(sponsored["ad"]["label"])
+    expect(results.nth(0).locator(".ad")).to_be_visible()
+    expect(results.nth(1).locator(".ad")).to_have_count(0)
+    expect(page.locator("#stage")).to_have_attribute("data-entry-id", "")
+
+    results.nth(1).get_by_role("button").click()
+    expect(page.locator("#stage")).to_have_attribute("data-entry-id", organic["entry_id"])
+    expect(page.locator("#ad")).to_be_hidden()
+    expect(page.locator("#landing")).to_be_hidden()
+    wait_position(page, 0.2, 2)
+
+    results.nth(0).get_by_role("button").click()
+    expect(page.locator("#stage")).to_have_attribute("data-entry-id", sponsored["entry_id"])
+    expect(page.locator("#ad")).to_be_visible()
+    wait_position(page, 0.2, 2)
+    page.get_by_role("button", name="暂停").click()
+    rows = wait_rows(page, search["request_id"],
+                     lambda rows: any(r["position"] == 1 and r["type"] == "watch" for r in rows))
+    assert all(row["type"] != "ad_click" for row in rows)
+    with page.expect_popup() as landing:
+        page.get_by_role("link", name="查看商品 ↗").click()
+    expect(landing.value.get_by_role("heading")).to_have_text("山径营地装备包")
+    rows = wait_rows(page, search["request_id"],
+                     lambda rows: any(row["type"] == "ad_click" for row in rows))
+    assert [row["position"] for row in rows if row["type"] == "ad_click"] == [1]
+
+
 def test_late_list_and_prefetch_leave_new_queue_intact(base_url, page):
     old_prefetch = []
     old_list = []

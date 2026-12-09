@@ -89,19 +89,18 @@ def find_entry(conn, session, entry_id, lists=None):
     return result, position, result["items"][position - 1]
 
 
-def make_item(session, request_id, position, video, start_ms):
+def make_item(session, request_id, position, video, candidate):
     entry_id = f"{request_id}:{position}"
     item = {
         "entry_id": entry_id,
         "video_id": video["id"],
         "title": video["title"],
         "play_url": f"/media/{video['media_key']}",
-        "start_ms": start_ms,
+        "start_ms": candidate.start_ms,
         "duration_ms": video["duration_ms"],
     }
-    ad = advertisement(session, entry_id, video["id"])
-    if ad:
-        item["ad"] = ad
+    if candidate.creative_id is not None:
+        item["ad"] = advertisement(session, entry_id, video["id"], candidate.creative_id)
     return item
 
 
@@ -148,8 +147,8 @@ def get_list(session, scene, key, *, query=None, source_entry=None, source_reque
         request_id = uuid4().hex
         videos, choices, decision = decision_for(conn, session, scene, *args)
         items = [
-            make_item(session, request_id, position, videos[video_id], start_ms)
-            for position, (video_id, start_ms) in enumerate(choices, 1)
+            make_item(session, request_id, position, videos[candidate.video_id], candidate)
+            for position, candidate in enumerate(choices, 1)
         ]
         decision["exposure_version"] = EXPOSURE_POLICY["version"]
         conn.execute(

@@ -135,7 +135,9 @@ button:disabled { cursor: default; opacity: .52; }
   text-align: left;
 }
 #results button[aria-current="true"] { border-color: var(--accent); }
-#results button span:last-child { color: var(--accent); white-space: nowrap; }
+.result-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.result-ad { margin: 0; }
+.result-time { color: var(--accent); white-space: nowrap; }
 .status { color: var(--muted); font-size: .87rem; line-height: 1.5; margin-bottom: 0; }
 .sponsor { width: min(100% - 48px, 640px); margin: 42px auto; }
 
