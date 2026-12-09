@@ -1,18 +1,37 @@
-from fastapi import FastAPI, Request, Response
+import json
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from .catalog import media_dir
 from .events import router as events
-from .identity import session_id
+from .identity import session_id, sign
 from .lists import router as lists
+from .settings import EXPOSURE_POLICY
+
+
+WEB = Path(__file__).with_name("web")
+PAGE = (WEB / "index.html").read_text(encoding="utf-8")
 
 app = FastAPI(title="video_player", description="Short video playback and event tracking")
 app.include_router(lists)
 app.include_router(events)
 app.mount("/media", StaticFiles(directory=media_dir(), check_dir=False), name="media")
+app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 
 
-@app.get("/", include_in_schema=False)
-def player_page(request: Request, response: Response):
-    session_id(request, response)
-    return "video_player"
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def player_page(request: Request):
+    response = HTMLResponse("", headers={"Cache-Control": "no-store"})
+    session = session_id(request, response)
+    settings = json.dumps({"outbox_scope": sign("outbox", session), "exposure": EXPOSURE_POLICY})
+    response.body = PAGE.replace("__PLAYER_SETTINGS__", settings).encode()
+    response.headers["Content-Length"] = str(len(response.body))
+    return response
+
+
+@app.get("/sponsor", include_in_schema=False)
+def sponsor():
+    return FileResponse(WEB / "sponsor.html")

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151b18">
+  <title>营地放映 · video_player</title>
+  <link rel="stylesheet" href="/assets/player.css">
+  <script type="application/json" id="player-settings">__PLAYER_SETTINGS__</script>
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a href="/" class="brand"><span class="brand-icon" aria-hidden="true">▲</span> 营地放映</a>
+    <span id="scene" class="scene">推荐流</span>
+  </header>
+  <main>
+    <section class="player" aria-label="视频播放器">
+      <div class="stage" id="stage"></div>
+      <div id="controls" class="controls" hidden>
+        <button id="play" class="play" type="button" aria-label="播放">▶</button>
+        <input id="position" type="range" min="0" max="1" step="1" value="0" aria-label="播放进度">
+        <output id="clock" for="position">0:00 / 0:00</output>
+      </div>
+    </section>
+
+    <div class="sidebar">
+      <section class="details" aria-label="当前视频">
+        <span id="ad" class="ad" hidden>广告</span>
+        <h1 id="title">正在载入推荐</h1>
+        <a id="landing" class="landing" target="_blank" rel="noopener" hidden>查看商品 ↗</a>
+      </section>
+
+      <form id="search">
+        <label for="query">搜索片段</label>
+        <div class="search-controls">
+          <input id="query" type="search" placeholder="雨天怎么搭外帐" maxlength="200" required>
+          <button type="submit">搜索</button>
+        </div>
+      </form>
+
+      <section id="feed-navigation" aria-label="推荐队列">
+        <div class="queue-label">下一条</div>
+        <p id="next-title"></p>
+        <div class="navigation">
+          <button id="previous" type="button" disabled>← 上一条</button>
+          <button id="next" type="button" disabled>下一条 →</button>
+        </div>
+        <button id="refresh" type="button" hidden>重试获取推荐</button>
+      </section>
+
+      <section id="search-results" aria-label="搜索结果" hidden>
+        <div class="result-heading">
+          <h2>搜索结果</h2>
+          <button id="back" type="button">返回推荐流</button>
+        </div>
+        <ul id="results"></ul>
+      </section>
+
+      <p id="status" class="status" role="status" hidden></p>
+      <p id="event-status" class="status" role="status" hidden></p>
+    </div>
+  </main>
+</body>
+</html>
