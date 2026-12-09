@@ -7,8 +7,9 @@ from time import monotonic
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
+from short_video_platform.identity import COOKIE
 from short_video_platform.replay import replay
-from test_events import stored_events
+from test_events import event, stored_events
 from test_lists import QUERY
 
 
@@ -458,3 +459,227 @@ def test_followup_uses_confirmed_watch_from_current_search_result(base_url, page
     adopted = saved["decision"]["query_plan"]["context"]["watch"]["event_id"]
     assert any(row["id"] == adopted and row["type"] == "watch"
                for row in stored_events(first["request_id"]))
+
+
+@pytest.fixture
+def delivery(page, base_url):
+    # Use the real signed session and entries, without autoplay adding unrelated events.
+    page.goto(base_url + "/sponsor")
+    bootstrap = page.request.get(base_url)
+    assert bootstrap.ok
+    scope = page.evaluate(
+        """html => {
+            const doc = new DOMParser().parseFromString(html, "text/html");
+            return JSON.parse(doc.querySelector("#player-settings").textContent).outbox_scope;
+        }""",
+        bootstrap.text(),
+    )
+    response = page.request.post(base_url + "/feed", headers={"Idempotency-Key": "outbox"}, data={})
+    assert response.ok
+    return scope, response.json()["items"][0]
+
+
+def open_outbox(page, scope, legacy_pending=None):
+    page.evaluate(
+        """async ([scope, legacy]) => {
+            const {Outbox} = await import("/assets/outbox.js");
+            if (legacy) sessionStorage.setItem("video-player:events:" + scope, JSON.stringify(legacy));
+            window.outboxStatus = "";
+            window.outbox = new Outbox(scope, text => { window.outboxStatus = text; });
+        }""",
+        [scope, legacy_pending],
+    )
+
+
+def journal(page, scope):
+    return page.evaluate(
+        """scope => JSON.parse(sessionStorage.getItem("video-player:events:" + scope))""",
+        scope,
+    )
+
+
+def enqueue(page, payload):
+    page.evaluate("""record => window.outbox.add(
+        {entry_id: record.entry_id}, record.type, record
+    )""", payload)
+
+
+def test_422_isolated_then_new_event_delivered(page, delivery):
+    scope, entry = delivery
+    request_id = entry["entry_id"].split(":")[0]
+    open_outbox(page, scope)
+    bad = event(entry, "watch", from_ms=1_000, to_ms=500)
+    enqueue(page, bad)
+    with page.expect_response(lambda response: response.url.endswith("/events")) as rejected:
+        assert page.evaluate("window.outbox.sendBatch()")
+    assert rejected.value.status == 422
+    assert stored_events(request_id) == []
+    saved = journal(page, scope)
+    assert saved["pending"] == []
+    assert saved["quarantined"] == [{
+        "event": bad, "status": 422, "detail": "Invalid playback interval direction or length",
+    }]
+
+    good = event(entry, "watch", from_ms=1_000, to_ms=1_500)
+    enqueue(page, good)
+    assert page.evaluate("window.outbox.flushBeforeList()")
+    assert [row["id"] for row in stored_events(request_id)] == [good["event_id"]]
+    page.reload()
+    open_outbox(page, scope)
+    assert page.evaluate("window.outboxStatus") == "已隔离 1 条无效事件。"
+    assert journal(page, scope) == saved
+
+
+def test_mixed_batch_rolls_back_then_delivers_only_valid_records(page, delivery):
+    scope, entry = delivery
+    request_id = entry["entry_id"].split(":")[0]
+    first = event(entry, "watch", from_ms=0, to_ms=1_000)
+    unknown_entry = event({"entry_id": request_id + ":999"}, "ended")
+    bad_ad = event(entry, "ad_click", ad_token="invalid")
+    last = event(entry, "seek", from_ms=2_000, to_ms=1_000)
+    attempts = []
+
+    def observe(route):
+        response = route.fetch()
+        records = route.request.post_data_json["events"]
+        attempts.append((response.status, [record["event_id"] for record in records]))
+        if len(attempts) == 1:
+            assert response.status == 404
+            assert stored_events(request_id) == []
+        route.fulfill(response=response)
+
+    page.route("**/events", observe)
+    records = [first, unknown_entry, bad_ad, last]
+    open_outbox(page, scope, legacy_pending=records)
+    assert page.evaluate("window.outbox.flushBeforeList()")
+
+    assert attempts[0] == (404, [record["event_id"] for record in records])
+    assert {(status, tuple(ids)) for status, ids in attempts if len(ids) == 1} >= {
+        (404, (unknown_entry["event_id"],)), (403, (bad_ad["event_id"],)),
+    }
+    assert [row["id"] for row in stored_events(request_id)] == [first["event_id"], last["event_id"]]
+    saved = journal(page, scope)
+    assert saved["pending"] == []
+    assert [(row["status"], row["event"]["event_id"]) for row in saved["quarantined"]] == [
+        (404, unknown_entry["event_id"]), (403, bad_ad["event_id"]),
+    ]
+    assert "ad_token" not in saved["quarantined"][1]["event"]
+
+
+def test_rate_limit_preserves_the_narrowed_batch_across_reload(page, delivery):
+    scope, entry = delivery
+    request_id = entry["entry_id"].split(":")[0]
+    first = event(entry, "watch", from_ms=0, to_ms=1_000)
+    bad = event(entry, "watch", from_ms=1_000, to_ms=1_000)
+    last = event(entry, "ended")
+    attempts = []
+
+    def limit_once(route):
+        attempts.append(route.request.post_data_json["events"])
+        if len(attempts) == 2:
+            route.fulfill(status=429)
+        else:
+            route.continue_()
+
+    page.route("**/events", limit_once)
+    open_outbox(page, scope, legacy_pending=[first, bad, last])
+    assert not page.evaluate("window.outbox.flushBeforeList()")
+    assert journal(page, scope) == {
+        "pending": [first, bad, last], "quarantined": [], "batchLimit": 2,
+    }
+    assert stored_events(request_id) == []
+
+    page.reload()
+    open_outbox(page, scope)
+    assert page.evaluate("window.outbox.flushBeforeList()")
+    assert attempts[:3] == [[first, bad, last], [first, bad], [first, bad]]
+    assert [row["id"] for row in stored_events(request_id)] == [first["event_id"], last["event_id"]]
+    assert [row["event"] for row in journal(page, scope)["quarantined"]] == [bad]
+
+
+def test_committed_upload_with_lost_response_survives_reload(page, base_url, delivery):
+    scope, entry = delivery
+    request_id = entry["entry_id"].split(":")[0]
+    record = event(entry, "watch", from_ms=3_000, to_ms=4_000)
+    attempts = []
+
+    def carries_record(request):
+        return request.url.endswith("/events") and any(
+            item["event_id"] == record["event_id"] for item in request.post_data_json["events"]
+        )
+
+    def lose_first_response(route):
+        if not carries_record(route.request):
+            route.continue_()
+            return
+        attempts.append(route.request.post_data_json["events"])
+        if len(attempts) == 1:
+            assert route.fetch().status == 204
+            # Leave the browser's request unanswered until its own timer aborts it.
+        else:
+            route.continue_()
+
+    page.route("**/events", lose_first_response)
+    open_outbox(page, scope)
+    enqueue(page, record)
+    with page.expect_event("requestfailed", predicate=carries_record):
+        assert not page.evaluate("window.outbox.sendBatch(400)")
+    before_retry = stored_events(request_id)
+    assert [row["id"] for row in before_retry] == [record["event_id"]]
+    assert journal(page, scope)["pending"] == [record]
+    assert journal(page, scope)["quarantined"] == []
+
+    page.reload()
+    with page.expect_response(lambda response: carries_record(response.request)) as retried:
+        page.goto(base_url)
+    assert retried.value.status == 204
+    page.wait_for_function(
+        """scope => !JSON.parse(sessionStorage.getItem("video-player:events:" + scope)).pending.length""",
+        arg=scope,
+    )
+    assert attempts == [[record], [record]]
+    assert stored_events(request_id) == before_retry
+
+
+@pytest.mark.parametrize("cookie_renewed", [False, True], ids=["missing-cookie", "renewed-cookie"])
+def test_401_pauses_old_scope_and_fresh_session_delivers(page, base_url, delivery, cookie_renewed):
+    scope, entry = delivery
+    request_id = entry["entry_id"].split(":")[0]
+    open_outbox(page, scope)
+    records = [event(entry, "watch", from_ms="invalid", to_ms=100), event(entry, "ended")]
+    attempts = []
+
+    def observe(request):
+        if request.url.endswith("/events"):
+            attempts.extend(request.post_data_json["events"])
+
+    page.on("request", observe)
+    page.context.clear_cookies(name=COOKIE)
+    if cookie_renewed:
+        assert page.request.get(base_url).ok
+    for record in records:
+        enqueue(page, record)
+    with page.expect_response(lambda response: response.url.endswith("/events")) as denied:
+        assert not page.evaluate("window.outbox.flushBeforeList()")
+    assert denied.value.status == 401
+    extra = event(entry, "seek", from_ms=4_000, to_ms=2_000)
+    enqueue(page, extra)
+    assert not page.evaluate("window.outbox.sendBatch()")
+    assert attempts == records
+    assert "会话已失效" in page.evaluate("window.outboxStatus")
+    old_journal = journal(page, scope)
+    assert old_journal["pending"] == [*records, extra]
+    assert old_journal["quarantined"] == []
+    assert stored_events(request_id) == []
+
+    with page.expect_response(lambda response: response.url.endswith("/feed") and response.ok) as feed:
+        page.goto(base_url)
+    fresh_request_id = feed.value.json()["request_id"]
+    fresh_scope = page.evaluate(
+        "JSON.parse(document.querySelector('#player-settings').textContent).outbox_scope"
+    )
+    assert fresh_scope != scope
+    expect(page.locator("#event-status")).to_be_hidden()
+    wait_rows(page, fresh_request_id, lambda rows: any(row["type"] == "impression" for row in rows))
+    assert journal(page, scope) == old_journal
+    assert stored_events(request_id) == []

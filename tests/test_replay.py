@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime
 from threading import Event
 
 from test_events import event, send
@@ -10,11 +10,18 @@ from short_video_platform.db import connect
 from short_video_platform.replay import replay
 
 
+def database_now():
+    # Replay compares client timestamps against PostgreSQL's clock. Keep the
+    # synthetic timestamps on that clock even when Docker and the host drift.
+    with connect() as conn:
+        return conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"].isoformat()
+
+
 def test_replay_uses_the_feedback_visible_during_recommendation(client, monkeypatch):
     search = post_list(client, "search", "search", {"query": QUERY}).raise_for_status().json()
     feed_body = {"source_request_id": search["request_id"]}
     entry = search["items"][0]
-    occurred_at = datetime.now(timezone.utc).isoformat()
+    occurred_at = database_now()
     pending = event(entry, "seek", from_ms=48_000, to_ms=35_000, occurred_at=occurred_at)
     between_read_and_save = event(entry, "seek", from_ms=49_000, to_ms=35_000,
                                   occurred_at=occurred_at)
@@ -48,7 +55,7 @@ def test_replay_uses_the_feedback_visible_during_recommendation(client, monkeypa
             assert committing.result().status_code == 204
             assert send(client, between_read_and_save).status_code == 204
             subsequent_action = event(entry, "seek", from_ms=50_000, to_ms=35_000,
-                                      occurred_at=datetime.now(timezone.utc).isoformat())
+                                      occurred_at=database_now())
             assert send(client, subsequent_action).status_code == 204
         finally:
             allow_commit.set()

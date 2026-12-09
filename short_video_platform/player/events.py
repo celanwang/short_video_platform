@@ -1,12 +1,12 @@
 import hmac
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import AwareDatetime, Field, field_validator
 
 from ..db import connect
 from ..decisions import ad_token
-from ..identity import session_id
+from ..identity import session_id, sign
 from ..lists import RequestBody, find_entry
 
 
@@ -81,9 +81,21 @@ def record_event(conn, event_id, event_fields, exposure_version):
         raise HTTPException(409, "event_id already used with different content")
 
 
-@router.post("/events", status_code=204)
-def events(body: EventBatch, request: Request) -> Response:
+def event_session(
+    request: Request,
+    outbox_scope: Annotated[str | None, Header(alias="X-Player-Outbox")] = None,
+) -> str:
     session = session_id(request)
+    # Another tab may have renewed the cookie while this tab still owns old entries.
+    if outbox_scope is not None and not hmac.compare_digest(
+        outbox_scope.encode(), sign("outbox", session).encode()
+    ):
+        raise HTTPException(401, "Player outbox session changed")
+    return session
+
+
+@router.post("/events", status_code=204)
+def events(body: EventBatch, session: Annotated[str, Depends(event_session)]) -> Response:
     lists = {}
     batch = {}
     with connect() as conn:
