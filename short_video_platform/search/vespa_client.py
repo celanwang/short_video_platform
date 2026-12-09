@@ -68,17 +68,23 @@ class Vespa:
                     break
                 params["continuation"] = removed["continuation"]
 
-    def search(self, generation, query_terms, *, limit=12, max_duration_ms=None):
-        if not query_terms:
+    def search(self, generation, query_terms=(), *, limit=12, max_duration_ms=None, vector=None):
+        if not query_terms and vector is None:
             return []
         conditions = [
             "generation contains @generation", "!(search_id contains @manifest)",
-            'userInput(@terms)',
         ]
         params = {
-            "terms": " ".join(query_terms), "generation": generation, "manifest": "__manifest__",
-            "hits": limit, "ranking": "lexical", "type": "any", "timeout": "0.8s",
+            "generation": generation, "manifest": "__manifest__", "hits": limit, "timeout": "0.8s",
         }
+        if vector is None:
+            conditions.append("userInput(@terms)")
+            params.update(terms=" ".join(query_terms), ranking="lexical", type="any")
+        else:
+            conditions.append(
+                f"({{targetHits:{int(limit)},approximate:false}}nearestNeighbor(embedding,vector))"
+            )
+            params.update({"ranking": "semantic", "input.query(vector)": vector})
         if max_duration_ms is not None:
             conditions.append(f"duration_ms <= {int(max_duration_ms)}")
         params["yql"] = (

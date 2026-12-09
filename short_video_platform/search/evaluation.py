@@ -40,3 +40,90 @@ def load_examples(path=None):
         ids.add(example.id)
         examples.append(example)
     return examples
+
+
+def candidate_satisfies(hit, answer):
+    if hit["video_id"] != answer.video_id:
+        return False
+    left, right = hit.get("start_ms", 0), hit.get("end_ms", hit["duration_ms"])
+    expected_left, expected_right = answer.answer_ms
+    intersection = max(0, min(right, expected_right) - max(left, expected_left))
+    union = max(right, expected_right) - min(left, expected_left)
+    return 2 * intersection >= union
+
+
+def measure(rows):
+    from math import ceil
+
+    answerable = [row for row in rows if row["answerable"]]
+    unanswered = [row for row in rows if not row["answerable"]]
+    latencies = sorted(duration for row in rows for duration in row["latencies_ms"])
+    return {
+        "samples": len(rows),
+        "answerable": len(answerable),
+        "unanswerable": len(unanswered),
+        "answer_in_candidates": sum(row["candidate_found"] for row in answerable),
+        "directly_playable_first": sum(row["first_playable"] for row in answerable),
+        "first_video_right_start_wrong": sum(row["first_video_only"] for row in answerable),
+        "false_returns": sum(row["first"] is not None for row in unanswered),
+        "latency_samples": len(latencies),
+        "p95_ms": round(latencies[ceil(0.95 * len(latencies)) - 1], 2) if latencies else None,
+    }
+
+
+def run_evaluation(conn, modes, *, limit, repeats, reranking=False, split=None):
+    from time import perf_counter
+
+    from .query import prepare
+    from .ranking import best_per_video, match_candidates, rank_matches
+    from .recall import retrieve
+
+    examples = [example for example in load_examples() if split is None or example.split == split]
+    report = {"budget": limit, "repeats": repeats, "strategies": {}}
+    for mode in modes:
+        rows = {example.id: {} for example in examples}
+        for _ in range(repeats):
+            for example in examples:
+                plan = prepare(example.query)
+                started = perf_counter()
+                recalled = retrieve(conn, plan, limit=limit, mode=mode)
+                if recalled.degradations:
+                    raise RuntimeError(f"{mode} evaluation degraded: {recalled.degradations}")
+                matches = match_candidates(plan, recalled.hits, recalled.actual)
+                baseline_ms = (perf_counter() - started) * 1000
+                for use_reranker in (False, True) if reranking else (False,):
+                    started = perf_counter()
+                    ranked, details = rank_matches(plan, matches, use_reranker)
+                    if "degradation" in details:
+                        raise RuntimeError(f"reranker evaluation degraded: {details['degradation']}")
+                    top = next(iter(best_per_video(ranked)), None)
+                    elapsed = baseline_ms + (perf_counter() - started) * 1000
+                    first_summary = {"video_id": top.hit["video_id"], "start_ms": top.start_ms} if top else None
+                    matching_first = [
+                        answer for answer in example.answers if top and top.hit["video_id"] == answer.video_id
+                    ]
+                    playable = any(answer.start_ms[0] <= top.start_ms <= answer.start_ms[1]
+                                   for answer in matching_first)
+                    row = rows[example.id].setdefault(use_reranker, {
+                        "id": example.id, "query": example.query, "split": example.split,
+                        "answerable": bool(example.answers),
+                        "candidate_found": any(candidate_satisfies(hit, answer)
+                                               for hit in recalled.hits for answer in example.answers),
+                        "first_playable": playable, "first_video_only": bool(matching_first) and not playable,
+                        "first": first_summary,
+                        "candidates": [{"id": hit["search_id"], "channels": hit["channels"]}
+                                       for hit in recalled.hits],
+                        "latencies_ms": [],
+                    })
+                    row["latencies_ms"].append(round(elapsed, 3))
+
+        for reranked in (False, True) if reranking else (False,):
+            strategy = mode + ("+rerank" if reranked else "")
+            evaluated = [row[reranked] for row in rows.values()]
+            report["strategies"][strategy] = {
+                "all": measure(evaluated),
+                "development": measure([row for row in evaluated if row["split"] == "development"]),
+                "holdout": measure([row for row in evaluated if row["split"] == "holdout"]),
+                "examples": evaluated,
+            }
+    return report

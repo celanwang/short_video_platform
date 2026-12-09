@@ -35,6 +35,18 @@ Docker Hub 无法连接时，可以在启动数据库前运行 `export POSTGRES_
 
 该流程只使用中文 BM25，无需模型权重。更新标题、字幕、动作描述或上下架后，运行 `search-index` 发布新一代索引。使用 `search-rebuild` 重新写入同一份素材。Vespa 查询和部署默认绑定本机 58080 和 59071。使用其他端口时，同步设置 `VESPA_URL` 和 `VESPA_CONFIG_URL`。同一个 `SEARCH_NAMESPACE` 须由同一个 PostgreSQL 数据库管理。
 
+## 可选的向量召回和重排
+
+M1 使用 BM25。若要运行 BGE，在独立终端准备模型并启动本机推理进程：
+
+```sh
+uv run --locked --extra search-models python -m short_video_platform search-prepare-models
+uv run --locked --extra search-models uvicorn short_video_platform.search.model_app:app_factory \
+  --factory --host 127.0.0.1 --port 58081
+```
+
+在平台终端配置 `SEARCH_MODEL_URL=http://127.0.0.1:58081`，然后运行 `search-index --embeddings`。启动平台时使用 `SEARCH_RECALL=hybrid` 启用 RRF，或用 `SEARCH_RECALL=vector` 单独测向量。设置 `SEARCH_RERANK=1` 启用原问题与证据的交叉编码重排。模型及配置版本写入回放。辅助通道失败时保留可用结果，并记录降级原因。
+
 ## 浏览器复现
 
 1. 打开页面，推荐流从外帐教程 A 开始播放，下一条显示自然对比 C。此时 C 已开始预取。

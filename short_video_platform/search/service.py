@@ -1,19 +1,9 @@
+import os
+
 from ..decisions import Candidate
 from .content import Segment
-from .index import INDEX_FORMAT, active_generation
-from .lexical import terms
-from .ranking import best_per_video, match_candidates
-from .vespa_client import Vespa, namespace
-
-
-def retrieve(conn, plan, *, limit=12):
-    name = namespace()
-    index = active_generation(conn, name)
-    with Vespa() as vespa:
-        vespa.check_generation(name, index["generation"])
-        hits = vespa.search(index["generation"], tuple(dict.fromkeys(terms(plan.retrieval))),
-                            limit=limit, max_duration_ms=plan.max_duration_ms)
-    return index, hits
+from .ranking import best_per_video, match_candidates, rank_matches
+from .recall import retrieve
 
 
 def valid_match(video, match, max_duration_ms):
@@ -35,18 +25,20 @@ def valid_match(video, match, max_duration_ms):
 
 
 def search_catalog(conn, plan):
-    index, hits = retrieve(conn, plan)
-    matches = match_candidates(plan, hits)
+    recalled = retrieve(conn, plan)
+    matches = match_candidates(plan, recalled.hits, recalled.actual)
     ids = list(dict.fromkeys(match.hit["video_id"] for match in matches))
     videos = {
         row["id"]: row for row in conn.execute("""
             SELECT * FROM videos WHERE is_visible AND id = ANY(%s::text[])
             """, (ids,))
     } if ids else {}
-    ranked = best_per_video(
+    matches = [
         match for match in matches
         if valid_match(videos.get(match.hit["video_id"]), match, plan.max_duration_ms)
-    )
+    ]
+    ordered, reranker = rank_matches(plan, matches, os.environ.get("SEARCH_RERANK") == "1")
+    ranked = best_per_video(ordered)
     choices = [
         Candidate(match.hit["video_id"], match.start_ms, search_evidence={
             **match.evidence, "search_id": match.hit["search_id"], "score": match.score,
@@ -54,7 +46,12 @@ def search_catalog(conn, plan):
         for match in ranked
     ]
     return videos, choices, {
-        "rule": "vespa-bm25", "status": "ok" if choices else "no_answer",
-        "query_plan": plan.snapshot(), "index": {"format": INDEX_FORMAT, **index},
-        "candidate_ids": [hit["search_id"] for hit in hits],
+        "rule": {"lexical": "vespa-bm25", "vector": "vespa-vector", "hybrid": "vespa-rrf"}[recalled.actual],
+        "status": "ok" if choices else "no_answer",
+        "query_plan": plan.snapshot(), "index": recalled.index,
+        "candidate_ids": [hit["search_id"] for hit in recalled.hits],
+        "recall": {"requested": recalled.requested, "used": recalled.actual,
+                   "degradations": recalled.degradations,
+                   "candidates": {hit["search_id"]: hit["channels"] for hit in recalled.hits}},
+        "reranking": reranker,
     }

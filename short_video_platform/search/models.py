@@ -1,0 +1,72 @@
+"""HTTP client and pinned identities shared by the search and model processes."""
+
+from dataclasses import dataclass
+from math import isfinite
+import os
+
+import httpx
+
+
+@dataclass(frozen=True)
+class Model:
+    name: str
+    revision: str
+    profile: str
+
+    @property
+    def version(self):
+        return f"{self.name}@{self.revision}/{self.profile}"
+
+
+EMBEDDING = Model("BAAI/bge-small-zh-v1.5",
+                  "7999e1d3359715c523056ef9478215996d62a620", "cls-l2-512-zh-v1")
+RERANKER = Model("BAAI/bge-reranker-base",
+                 "2cfc18c9415c912f9d8155881c133215df768a70", "pair-logit-512-v1")
+EMBEDDING_SIZE = 512
+QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
+
+
+class ModelUnavailable(RuntimeError):
+    pass
+
+
+def model_request(path, payload, *, timeout, url=None):
+    url = url or os.environ.get("SEARCH_MODEL_URL")
+    if not url:
+        raise ModelUnavailable("model_service_not_configured")
+    try:
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
+            response = client.post(url.rstrip("/") + path, json=payload)
+            response.raise_for_status()
+            return response.json()
+    except httpx.TimeoutException as exc:
+        raise ModelUnavailable("model_timeout") from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ModelUnavailable("model_service_unavailable") from exc
+
+
+def embeddings(texts, *, query=False, timeout=1):
+    data = model_request("/embed", {"texts": texts, "query": query}, timeout=timeout)
+    try:
+        result = data["vectors"]
+        if data["version"] == EMBEDDING.version and len(result) == len(texts) and all(
+            len(vector) == EMBEDDING_SIZE and all(isfinite(x) for x in vector)
+            and 0.99 <= sum(x * x for x in vector) <= 1.01 for vector in result
+        ):
+            return result
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise ModelUnavailable("invalid_embedding_response")
+
+
+def rerank(query, passages, *, timeout=2):
+    data = model_request("/rerank", {"query": query, "passages": passages}, timeout=timeout)
+    try:
+        scores = data["scores"]
+        if data["version"] == RERANKER.version and len(scores) == len(passages) and all(
+            isfinite(score) for score in scores
+        ):
+            return scores
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise ModelUnavailable("invalid_reranker_response")

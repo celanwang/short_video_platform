@@ -27,6 +27,12 @@ schema segment {
         field description type string {
             indexing: summary
         }
+        field embedding type tensor<float>(x[512]) {
+            indexing: attribute
+            attribute {
+                distance-metric: dotproduct
+            }
+        }
         field title_terms type string {
             indexing: index
             stemming: none
@@ -63,5 +69,14 @@ schema segment {
             expression: 1.5 * bm25(title_terms) + 3 * bm25(evidence_terms)
         }
         match-features: bm25(title_terms) bm25(evidence_terms)
+    }
+
+    rank-profile semantic {
+        inputs {
+            query(vector) tensor<float>(x[512])
+        }
+        first-phase {
+            expression: closeness(field, embedding)
+        }
     }
 }

@@ -82,3 +82,38 @@ def test_vespa_generation_build_change_delete_unpublish_and_recover(
         assert query("调整潜水面罩", latest["generation"]) == query(
             "调整潜水面罩", latest["generation"]
         )
+
+
+def test_vector_search_applies_duration_before_budget_and_falls_back_on_timeout(
+    isolated_index_database, index_namespace, monkeypatch
+):
+    from short_video_platform.search.models import ModelUnavailable
+    from short_video_platform.search.query import prepare
+    from short_video_platform.search.recall import retrieve
+
+    schema_file = Path(__file__).resolve().parents[1] / "short_video_platform" / "schema.sql"
+    vector = [1.0] + [0.0] * 511
+    monkeypatch.setattr("short_video_platform.search.index.embeddings",
+                        lambda texts, **kwargs: [vector] * len(texts))
+    monkeypatch.setattr("short_video_platform.search.recall.embeddings",
+                        lambda texts, **kwargs: [vector] * len(texts))
+    with connect() as conn:
+        conn.execute(schema_file.read_text())
+        seed(conn)
+        conn.commit()
+        index_catalog(conn, with_embeddings=True)
+        plan = prepare("装备包，二十秒以内")
+        recalled = retrieve(conn, plan, mode="vector", limit=1)
+        assert recalled.actual == "vector"
+        assert len(recalled.hits) == 1
+        assert recalled.hits[0]["duration_ms"] <= 20_000
+        assert recalled.hits[0]["channels"]["vector"]["score"] == pytest.approx(1)
+
+        def timeout(*args, **kwargs):
+            raise ModelUnavailable("model_timeout")
+
+        monkeypatch.setattr("short_video_platform.search.recall.embeddings", timeout)
+        degraded = retrieve(conn, plan, mode="hybrid", limit=1)
+        assert degraded.actual == "lexical"
+        assert degraded.degradations == {"vector": "model_timeout"}
+        assert degraded.hits[0]["video_id"] == "B"

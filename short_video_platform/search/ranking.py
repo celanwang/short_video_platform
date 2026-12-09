@@ -1,7 +1,9 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
+from .index import passage
 from .lexical import terms
+from .models import ModelUnavailable, RERANKER, rerank
 from .query import supports_facts
 
 
@@ -20,7 +22,9 @@ class Match:
         return self.evidence["start_ms"]
 
 
-def match_candidates(plan, hits):
+def match_candidates(plan, hits, strategy):
+    # BGE's normalized similarities cluster high. An explicit threshold still
+    # allows semantic-only candidates to compete without admitting all neighbors.
     query_terms = set(terms(plan.retrieval)) - _STOP
     matches = []
     for hit in hits:
@@ -30,15 +34,21 @@ def match_candidates(plan, hits):
             fields = {"title": hit["title"], "description": hit.get("description", "")}
         evidence = " ".join(value for value in fields.values() if value)
         overlap = query_terms.intersection(terms(evidence))
-        if not supports_facts(plan, evidence) or not overlap:
+        channels = hit["channels"]
+        similarity = channels.get("vector", {}).get("score", 0)
+        semantic = similarity >= 0.73
+        if not supports_facts(plan, evidence) or not (overlap or semantic):
             continue
         if plan.scope == "whole" and (segment or not _PROCEDURE.search(evidence)):
             continue
         if plan.scope == "action" and not plan.facts and (not segment or (
-            len(overlap) < min(2, len(query_terms))
+            len(overlap) < min(2, len(query_terms)) and not semantic
         )):
             continue
-        score = hit["score"] + len(overlap) + (1.0 if segment and plan.scope == "action" else 0)
+        relevance = {
+            "lexical": hit["score"], "vector": 6 * similarity, "hybrid": 120 * hit["fusion_score"],
+        }[strategy]
+        score = relevance + len(overlap) + (1.0 if segment and plan.scope == "action" else 0)
         matches.append(Match(hit, {
             "segment_id": hit.get("segment_id"),
             "start_ms": hit.get("start_ms", 0),
@@ -46,6 +56,8 @@ def match_candidates(plan, hits):
             "fields": {key: value for key, value in fields.items() if value},
             "term_overlap": sorted(overlap),
             "rank_features": hit.get("matchfeatures", {}),
+            "channels": channels,
+            "fusion_score": hit["fusion_score"] if strategy == "hybrid" else None,
         }, score))
     return sorted(matches, key=lambda match: (-match.score, match.hit["search_id"]))
 
@@ -55,3 +67,18 @@ def best_per_video(matches):
     for match in matches:
         chosen.setdefault(match.hit["video_id"], match)
     return list(chosen.values())
+
+
+def rank_matches(plan, matches, reranking):
+    if not reranking or not matches:
+        return matches, {"requested": reranking, "used": False}
+    try:
+        scores = rerank(plan.original, [passage(match.hit) for match in matches])
+    except ModelUnavailable as exc:
+        return matches, {"requested": True, "used": False, "degradation": str(exc)}
+    rescored = []
+    for match, score in zip(matches, scores, strict=True):
+        evidence = {**match.evidence, "baseline_score": match.score, "reranker_score": score}
+        rescored.append(replace(match, evidence=evidence, score=score))
+    rescored.sort(key=lambda match: (-match.score, match.hit["search_id"]))
+    return rescored, {"requested": True, "used": True, "model": RERANKER.version}

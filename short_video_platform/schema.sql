@@ -119,3 +119,7 @@ CREATE TABLE IF NOT EXISTS search_failures (
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     decision jsonb NOT NULL
 );
+
+ALTER TABLE search_indexes ADD COLUMN IF NOT EXISTS embedding_version text;
+ALTER TABLE search_indexes ADD COLUMN IF NOT EXISTS index_format text NOT NULL DEFAULT 'camp-search-v1';
+ALTER TABLE search_indexes ADD COLUMN IF NOT EXISTS evidence_level text NOT NULL DEFAULT 'action';
