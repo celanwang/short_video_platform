@@ -47,6 +47,20 @@ uv run --locked --extra search-models uvicorn short_video_platform.search.model_
 
 在平台终端配置 `SEARCH_MODEL_URL=http://127.0.0.1:58081`，然后运行 `search-index --embeddings`。启动平台时使用 `SEARCH_RECALL=hybrid` 启用 RRF，或用 `SEARCH_RECALL=vector` 单独测向量。设置 `SEARCH_RERANK=1` 启用原问题与证据的交叉编码重排。模型及配置版本写入回放。辅助通道失败时保留可用结果，并记录降级原因。
 
+## 来源上下文与生成式改写
+
+播放器从当前展示项发起搜索，并先尝试结算观看区间。默认 `SEARCH_CONTEXT=source`，只对指代问句引用同一会话、当前素材版本中已确认的观看区间及其重叠片段。用 `SEARCH_CONTEXT=off` 运行原查询对照。回放保存读时点、当时可见的事件 ID、实际采用的区间、原查询和明确条件。
+
+启用生成式补充查法时，在模型终端运行：
+
+```sh
+uv run --locked --extra search-models python -m short_video_platform search-prepare-models --rewrite
+uv run --locked --extra search-models uvicorn short_video_platform.search.model_app:app_factory \
+  --factory --host 127.0.0.1 --port 58081
+```
+
+平台进程用 `SEARCH_CONTEXT=rewrite` 和 `SEARCH_REWRITE_URL=http://127.0.0.1:58081` 启用改写。首个请求会加载权重。可用 `SEARCH_REWRITE_TIMEOUT_SECONDS` 调整时限，默认 1.5 秒。改写只补充能由原查询和已观看证据支持的词。超时、未配置或缺少依据时，按可用的原查询和来源继续检索。已明确换题的查询直接使用新问题。
+
 ## 浏览器复现
 
 1. 打开页面，推荐流从外帐教程 A 开始播放，下一条显示自然对比 C。此时 C 已开始预取。

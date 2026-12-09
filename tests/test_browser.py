@@ -7,6 +7,7 @@ from time import monotonic
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
+from short_video_platform.replay import replay
 from test_events import stored_events
 from test_lists import QUERY
 
@@ -441,3 +442,19 @@ def test_search_plays_action_and_whole_tutorial_and_displays_no_answer(base_url,
     missing = open_search(page, "这款帐篷能扛几级风")
     assert missing["items"] == []
     expect(page.locator("#status")).to_have_text("没有找到相关片段。")
+
+
+def test_followup_uses_confirmed_watch_from_current_search_result(base_url, page):
+    initial_feed(page, base_url)
+    first = open_search(page, "地钉怎么固定帐篷")
+    stake = first["items"][0]
+    assert stake["video_id"] == "D"
+    page.get_by_role("button", name="地钉操作特写 0:04").click()
+    wait_position(page, 4.5, 6.0)
+    followup = open_search(page, "刚才那个怎么固定")
+    assert (followup["items"][0]["video_id"], followup["items"][0]["start_ms"]) == ("D", 4_000)
+    saved = replay(followup["request_id"])
+    assert saved["source_entry_id"] == stake["entry_id"]
+    adopted = saved["decision"]["query_plan"]["context"]["watch"]["event_id"]
+    assert any(row["id"] == adopted and row["type"] == "watch"
+               for row in stored_events(first["request_id"]))

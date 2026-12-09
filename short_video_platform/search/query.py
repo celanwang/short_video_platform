@@ -40,12 +40,16 @@ class QueryPlan:
     max_duration_ms: int | None
     facts: tuple[str, ...]
     scope: str
+    verification: str | None = None
+    context: dict | None = None
+    rewrite: dict | None = None
 
     def snapshot(self):
         return {
             "original": self.original, "retrieval": self.retrieval,
             "max_duration_ms": self.max_duration_ms, "facts": self.facts,
-            "scope": self.scope,
+            "scope": self.scope, "verification": self.verification or self.retrieval,
+            "context": self.context, "rewrite": self.rewrite,
         }
 
 

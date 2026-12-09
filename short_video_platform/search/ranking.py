@@ -25,7 +25,7 @@ class Match:
 def match_candidates(plan, hits, strategy):
     # BGE's normalized similarities cluster high. An explicit threshold still
     # allows semantic-only candidates to compete without admitting all neighbors.
-    query_terms = set(terms(plan.retrieval)) - _STOP
+    query_terms = set(terms(plan.verification or plan.retrieval)) - _STOP
     matches = []
     for hit in hits:
         segment = "segment_id" in hit

@@ -124,7 +124,7 @@ async function loadFeed({restore = null, source = null, settle = false} = {}) {
   if (restore) showItem(restore.entry, restore.ms, restore.autoplay);
 
   let confirmed = true;
-  if (settle) confirmed = await outbox.flushBeforeFeed();
+  if (settle) confirmed = await outbox.flushBeforeList();
   if (version !== generation) return;
   try {
     const response = await requestList("feed", source ? {source_request_id: source} : {});
@@ -186,13 +186,15 @@ el("search").addEventListener("submit", async event => {
   const query = queryInput.value.trim();
   if (!query) return;
   if (scene === "feed") saved = playback.snapshot();
-  const source = saved?.entry.entry_id;
+  const source = playback.entry?.entry_id ?? saved?.entry.entry_id;
   const version = showScene("search");
   searchRequest = null;
   showItem(null);
   renderResults([]);
   status("正在查找片段…");
 
+  if (source) await outbox.flushBeforeList();
+  if (version !== generation) return;
   try {
     const response = await requestList("search", {query, ...(source && {source_entry_id: source})});
     if (version !== generation) return;

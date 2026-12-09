@@ -22,6 +22,8 @@ EMBEDDING = Model("BAAI/bge-small-zh-v1.5",
                   "7999e1d3359715c523056ef9478215996d62a620", "cls-l2-512-zh-v1")
 RERANKER = Model("BAAI/bge-reranker-base",
                  "2cfc18c9415c912f9d8155881c133215df768a70", "pair-logit-512-v1")
+REWRITER = Model("Qwen/Qwen2.5-0.5B-Instruct",
+                 "7ae557604adf67be50417f59c2c2f167def9a775", "greedy-32-v1")
 EMBEDDING_SIZE = 512
 QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
 

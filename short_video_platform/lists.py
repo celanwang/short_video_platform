@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .db import connect
 from .decisions import advertisement, recommend, search_sponsor
 from .identity import session_id
+from .search.context import extend_plan
 from .search.query import prepare
 from .search.service import search_catalog
 from .search.vespa_client import IndexUnavailable
@@ -112,9 +113,9 @@ def make_item(session, request_id, position, video, candidate):
 
 def decision_for(conn, session, scene, query, source_entry, source_request):
     if scene == "search":
-        if source_entry:
-            find_entry(conn, session, source_entry)
-        videos, choices, decision = search_catalog(conn, prepare(query))
+        source = find_entry(conn, session, source_entry) if source_entry else None
+        plan = extend_plan(conn, prepare(query), source)
+        videos, choices, decision = search_catalog(conn, plan)
         return videos, search_sponsor(query, choices), decision
 
     videos = {

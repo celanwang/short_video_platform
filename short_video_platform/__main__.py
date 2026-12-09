@@ -22,7 +22,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="generate local media and initialize PostgreSQL")
     commands.add_parser("search-deploy", help="deploy and wait for the single-node Vespa app")
-    commands.add_parser("search-prepare-models", help="download pinned optional BGE weights")
+    models = commands.add_parser("search-prepare-models", help="download the pinned optional weights")
+    models.add_argument("--rewrite", action="store_true", help="also prepare the local Qwen model")
     for command in ("search-index", "search-rebuild"):
         index_command = commands.add_parser(command, help="build the Vespa index from PostgreSQL")
         index_command.add_argument("--evidence", choices=("title", "transcript", "action"),
@@ -51,7 +52,7 @@ def main():
     elif args.command == "search-prepare-models":
         from .search.model_app import prepare_models
 
-        prepare_models()
+        prepare_models(include_rewriter=args.rewrite)
     elif args.command in {"search-index", "search-rebuild"}:
         from .search.index import index_catalog
 

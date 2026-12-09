@@ -84,7 +84,7 @@ export class Outbox {
     return false;
   }
 
-  async flushBeforeFeed() {
+  async flushBeforeList() {
     const last = this.pending.at(-1);
     if (!last) return true;
     const deadline = performance.now() + SEND_TIMEOUT;
