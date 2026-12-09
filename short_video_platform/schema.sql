@@ -43,3 +43,64 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_impression_per_entry
     ON player_events (request_id, position) WHERE type = 'impression';
 CREATE INDEX IF NOT EXISTS player_events_request_type_idx
     ON player_events (request_id, type);
+
+-- Existing catalog rows retain their content and receive a readable initial version.
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '';
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS is_visible boolean NOT NULL DEFAULT true;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS content_version bigint NOT NULL DEFAULT 1;
+CREATE SEQUENCE IF NOT EXISTS video_content_version_seq START WITH 2;
+
+CREATE OR REPLACE FUNCTION validate_video_content() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    segment jsonb;
+    start_ms numeric;
+    end_ms numeric;
+    segment_key text;
+    seen_keys text[] := '{}';
+BEGIN
+    IF TG_OP = 'UPDATE' AND
+        (NEW.id, NEW.title, NEW.media_key, NEW.duration_ms, NEW.segments, NEW.description, NEW.is_visible)
+            IS NOT DISTINCT FROM
+        (OLD.id, OLD.title, OLD.media_key, OLD.duration_ms, OLD.segments, OLD.description, OLD.is_visible)
+    THEN
+        NEW.content_version := OLD.content_version;
+        RETURN NEW;
+    END IF;
+
+    FOR segment IN SELECT value FROM jsonb_array_elements(NEW.segments) LOOP
+        IF jsonb_typeof(segment) <> 'object'
+            OR jsonb_typeof(segment->'start_ms') IS DISTINCT FROM 'number'
+            OR jsonb_typeof(segment->'end_ms') IS DISTINCT FROM 'number'
+            OR (segment ? 'text' AND jsonb_typeof(segment->'text') <> 'string')
+            OR (segment ? 'action' AND jsonb_typeof(segment->'action') <> 'string')
+            OR (nullif(btrim(segment->>'text'), '') IS NULL
+                AND nullif(btrim(segment->>'action'), '') IS NULL)
+            OR (segment ? 'id' AND (jsonb_typeof(segment->'id') <> 'string'
+                OR segment->>'id' !~ '^[A-Za-z0-9_-]{1,80}$' OR segment->>'id' LIKE 'legacy-%'))
+        THEN
+            RAISE EXCEPTION 'invalid evidence record in video %', NEW.id USING ERRCODE = '23514';
+        END IF;
+
+        start_ms := (segment->>'start_ms')::numeric;
+        end_ms := (segment->>'end_ms')::numeric;
+        IF start_ms <> trunc(start_ms) OR end_ms <> trunc(end_ms)
+            OR start_ms < 0 OR start_ms >= end_ms OR end_ms > NEW.duration_ms
+        THEN
+            RAISE EXCEPTION 'invalid segment interval in video %', NEW.id USING ERRCODE = '23514';
+        END IF;
+
+        segment_key := coalesce(segment->>'id',
+            jsonb_build_array(trunc(start_ms), trunc(end_ms),
+                              coalesce(segment->>'text', ''), coalesce(segment->>'action', ''))::text);
+        IF segment_key = ANY(seen_keys) THEN
+            RAISE EXCEPTION 'duplicate segment in video %', NEW.id USING ERRCODE = '23514';
+        END IF;
+        seen_keys := array_append(seen_keys, segment_key);
+    END LOOP;
+    NEW.content_version := nextval('video_content_version_seq'::regclass);
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER validate_video_content
+    BEFORE INSERT OR UPDATE ON videos FOR EACH ROW EXECUTE FUNCTION validate_video_content();
