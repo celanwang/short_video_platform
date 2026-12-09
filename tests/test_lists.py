@@ -1,0 +1,73 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import httpx
+
+from video_player.db import connect
+from video_player.identity import COOKIE
+
+QUERY = "雨天怎么搭外帐"
+
+
+def post_list(client, scene, key, body):
+    return client.post(f"/{scene}", headers={"Idempotency-Key": key}, json=body)
+
+
+def test_search_contract_and_source_session(client):
+    assert client.post("/feed", json={}).status_code == 422
+    initial = post_list(client, "feed", "same-key", {}).raise_for_status().json()
+    assert [item["video_id"] for item in initial["items"]] == ["A", "C", "B", "D"]
+    assert initial["items"][2]["ad"]["creative_id"] == "camp-kit"
+    source = initial["items"][0]["entry_id"]
+    assert source == f"{initial['request_id']}:1"
+    body = {"query": QUERY, "source_entry_id": source}
+    search = post_list(client, "search", "same-key", body).raise_for_status().json()
+    assert search["items"] == [{
+        "video_id": "A",
+        "entry_id": f"{search['request_id']}:1",
+        "title": "雨天先搭外帐",
+        "play_url": "/media/A.mp4",
+        "start_ms": 35_000,
+    }]
+    assert post_list(client, "search", "same-key", body).json() == search
+    assert post_list(client, "search", "same-key", {"query": "changed"}).status_code == 409
+    assert post_list(client, "search", "no-matches", {"query": "desk"}).json()["items"] == []
+    assert post_list(client, "feed", "same-key", {
+        "source_request_id": search["request_id"],
+    }).status_code == 409
+    assert post_list(client, "feed", "bad-scene", {
+        "source_request_id": initial["request_id"],
+    }).status_code == 422
+    with httpx.Client(base_url=str(client.base_url)) as other:
+        assert post_list(other, "search", "bad-source", body).status_code == 404
+        assert post_list(other, "feed", "from-other", {
+            "source_request_id": search["request_id"],
+        }).status_code == 404
+
+    with connect() as conn:
+        saved = conn.execute("SELECT * FROM result_lists WHERE id = %s",
+                             (search["request_id"],)).fetchone()
+    assert saved["source_entry_id"] == source
+    assert saved["items"][0]["duration_ms"] == 60_000
+
+
+def test_concurrent_idempotent_feed_freezes_ad_token_and_order(client):
+    assert client.get("/").status_code == 200
+    cookie = client.cookies[COOKIE]
+    barrier = Barrier(8)
+
+    def request(_):
+        with httpx.Client(base_url=str(client.base_url), cookies={COOKIE: cookie}) as same_session:
+            barrier.wait(timeout=5)
+            return post_list(same_session, "feed", "parallel", {}).raise_for_status().json()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        replies = list(pool.map(request, range(8)))
+    assert all(reply == replies[0] for reply in replies)
+    assert len(replies[0]["items"][2]["ad"]["token"]) == 64
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id FROM result_lists WHERE session_id = %s AND idempotency_key = 'parallel'",
+            (cookie.split(".")[0],),
+        ).fetchall()
+    assert rows == [{"id": replies[0]["request_id"]}]

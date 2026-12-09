@@ -1,0 +1,176 @@
+import re
+from typing import Annotated
+from uuid import uuid4
+
+from fastapi import APIRouter, Header, HTTPException, Request, Response
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .db import connect
+from .decisions import advertisement, recommend, search_catalog
+from .identity import session_id
+from .settings import EXPOSURE_POLICY
+
+
+router = APIRouter()
+ENTRY_ID = re.compile(r"([a-f0-9]{32}):([1-9][0-9]{0,8})")
+IdempotencyKey = Annotated[
+    str, Header(alias="Idempotency-Key", min_length=1, max_length=128, pattern=r"^[!-~]+$")
+]
+
+
+class RequestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SearchRequest(RequestBody):
+    query: str = Field(min_length=1, max_length=200)
+    source_entry_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("query")
+    @classmethod
+    def valid_query(cls, value):
+        if not value.strip() or "\x00" in value:
+            raise ValueError("query must contain searchable text")
+        return value
+
+
+class FeedRequest(RequestBody):
+    source_request_id: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{32}$",
+    )
+
+
+class Ad(BaseModel):
+    creative_id: str
+    label: str
+    landing_url: str
+    token: str
+
+
+class Item(BaseModel):
+    entry_id: str
+    video_id: str
+    title: str
+    play_url: str
+    start_ms: int
+    ad: Ad | None = None
+
+
+class ResultList(BaseModel):
+    request_id: str
+    items: list[Item]
+
+
+def list_for_session(conn, session, request_id):
+    row = conn.execute(
+        "SELECT * FROM result_lists WHERE session_id = %s AND id = %s",
+        (session, request_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Unknown list or entry for this session")
+    return row
+
+
+def find_entry(conn, session, entry_id, lists=None):
+    match = ENTRY_ID.fullmatch(entry_id)
+    if match is None:
+        raise HTTPException(422, "Invalid entry_id")
+    request_id, position_text = match.groups()
+    position = int(position_text)
+    if lists is not None and request_id in lists:
+        result = lists[request_id]
+    else:
+        result = list_for_session(conn, session, request_id)
+        if lists is not None:
+            lists[request_id] = result
+    if position > len(result["items"]):
+        raise HTTPException(404, "Unknown list or entry for this session")
+    return result, position, result["items"][position - 1]
+
+
+def make_item(session, request_id, position, video, start_ms):
+    entry_id = f"{request_id}:{position}"
+    item = {
+        "entry_id": entry_id,
+        "video_id": video["id"],
+        "title": video["title"],
+        "play_url": f"/media/{video['media_key']}",
+        "start_ms": start_ms,
+        "duration_ms": video["duration_ms"],
+    }
+    ad = advertisement(session, entry_id, video["id"])
+    if ad:
+        item["ad"] = ad
+    return item
+
+
+def decision_for(conn, session, scene, query, source_entry, source_request):
+    videos = {
+        row["id"]: row for row in conn.execute("SELECT * FROM videos ORDER BY id")
+    }
+    if scene == "search":
+        if source_entry:
+            find_entry(conn, session, source_entry)
+        return videos, *search_catalog(videos, query)
+
+    current_video = None
+    if source_request:
+        source = list_for_session(conn, session, source_request)
+        if source["scene"] != "search":
+            raise HTTPException(422, "source_request_id must refer to a search")
+        if source["source_entry_id"]:
+            _, _, current = find_entry(conn, session, source["source_entry_id"])
+            current_video = current["video_id"]
+    return videos, *recommend(conn, session, source_request, current_video)
+
+
+def get_list(session, scene, key, *, query=None, source_entry=None, source_request=None):
+    args = (query, source_entry, source_request)
+    with connect() as conn:
+        # Wait before reading, so concurrent callers with the same key see the
+        # winner's committed snapshot without each running the decision.
+        lock_key = f"list:{session}:{scene}:{key}"
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock_key,))
+        previous = conn.execute(
+            """
+            SELECT id, query, source_entry_id, source_request_id, items
+            FROM result_lists WHERE session_id = %s AND scene = %s AND idempotency_key = %s
+            """,
+            (session, scene, key),
+        ).fetchone()
+        if previous:
+            if args != (previous["query"], previous["source_entry_id"],
+                        previous["source_request_id"]):
+                raise HTTPException(409, "Idempotency-Key already used with different content")
+            return {"request_id": previous["id"], "items": previous["items"]}
+
+        request_id = uuid4().hex
+        videos, choices, decision = decision_for(conn, session, scene, *args)
+        items = [
+            make_item(session, request_id, position, videos[video_id], start_ms)
+            for position, (video_id, start_ms) in enumerate(choices, 1)
+        ]
+        decision["exposure_version"] = EXPOSURE_POLICY["version"]
+        conn.execute(
+            """
+            INSERT INTO result_lists
+                (id, session_id, scene, idempotency_key, query, source_entry_id,
+                 source_request_id, items, decision)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (request_id, session, scene, key, *args, Jsonb(items), Jsonb(decision)),
+        )
+        return {"request_id": request_id, "items": items}
+
+
+@router.post("/search", response_model=ResultList, response_model_exclude_none=True)
+def search(body: SearchRequest, key: IdempotencyKey, request: Request, response: Response):
+    return get_list(session_id(request, response), "search", key, query=body.query,
+                    source_entry=body.source_entry_id)
+
+
+@router.post("/feed", response_model=ResultList, response_model_exclude_none=True)
+def feed(body: FeedRequest, key: IdempotencyKey, request: Request, response: Response):
+    return get_list(session_id(request, response), "feed", key,
+                    source_request=body.source_request_id)

@@ -1,7 +1,6 @@
-from pathlib import Path
-import os
-
 from psycopg.types.json import Jsonb
+
+from .settings import data_dir
 
 
 VIDEOS = (
@@ -12,10 +11,6 @@ VIDEOS = (
     ("C", "外帐搭法对比", "C.mp4", 22_000, []),
     ("D", "地钉操作特写", "D.mp4", 18_000, []),
 )
-
-
-def data_dir():
-    return Path(os.environ.get("PLAYER_DATA_DIR", "var")).resolve()
 
 
 def media_dir():
