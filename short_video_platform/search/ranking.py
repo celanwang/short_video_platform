@@ -4,11 +4,11 @@ import re
 from .index import passage
 from .lexical import terms
 from .models import ModelUnavailable, RERANKER, rerank
-from .query import supports_facts
+from .query import CONTENT_TYPES, supports_facts
 
 
 _STOP = set(terms("完整 从头 全程 教程 一遍 怎么 怎样 如何 步骤 想看 这个 这款 相关"))
-_PROCEDURE = re.compile(r"教程|搭(建|帐|外帐)|撑.{0,2}帐|入门|教学|步骤|演示")
+_PROCEDURE = re.compile(r"搭(建|帐|外帐)|撑.{0,2}帐|演示")
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,10 @@ class Match:
 def match_candidates(plan, hits, strategy):
     # BGE's normalized similarities cluster high. An explicit threshold still
     # allows semantic-only candidates to compete without admitting all neighbors.
-    query_terms = set(terms(plan.verification or plan.retrieval)) - _STOP
+    verification = plan.verification or plan.retrieval
+    query_terms = set(terms(verification)) - _STOP
+    content_type = CONTENT_TYPES.get(plan.content_type)
+    subject_terms = set(terms(content_type.sub(" ", verification))) - _STOP if content_type else set()
     watched = (plan.context or {}).get("evidence")
     watched_terms = set(terms(f"{watched['transcript']} {watched['action']}")) - _STOP if watched else set()
     matches = []
@@ -45,8 +48,15 @@ def match_candidates(plan, hits, strategy):
         semantic = similarity >= 0.73
         if not supports_facts(plan, evidence) or not (overlap or semantic):
             continue
-        if plan.scope == "whole" and (segment or not _PROCEDURE.search(evidence)):
-            continue
+        if plan.scope == "whole":
+            if segment or not query_terms:
+                continue
+            if content_type and not content_type.search(evidence) and not (
+                plan.content_type == "tutorial" and _PROCEDURE.search(evidence)
+            ):
+                continue
+            if subject_terms and not subject_terms.intersection(evidence_terms):
+                continue
         if plan.scope == "action" and not plan.facts and (not segment or (
             len(overlap) < min(2, len(query_terms)) and not semantic
         )):

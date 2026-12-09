@@ -18,7 +18,12 @@ _FACTS = {
     "capacity": (r"额定.{0,6}几人|能住几人|能睡几人|容纳.{0,2}(?:人数|几人)|住多少人",
                  rf"(?:额定|容纳|可住|可睡).{{0,8}}(?:{_COUNT})\s*(?:人|位)"),
 }
-_WHOLE = re.compile(r"完整|从头|全程|一遍|全部流程|从零开始")
+_WHOLE = re.compile(r"完整[的地]?|从头|全程|一遍|全部流程|从零开始")
+CONTENT_TYPES = {
+    "comparison": re.compile(r"对比|比较|区别|差异"),
+    "review": re.compile(r"测评|评测|实测"),
+    "tutorial": re.compile(r"教程|教学|入门|步骤|流程"),
+}
 _ACTION = re.compile(r"怎么|怎样|如何|步骤|演示|先.{0,5}(?:搭|撑|装|敲|固定)|哪一层")
 
 
@@ -40,6 +45,7 @@ class QueryPlan:
     max_duration_ms: int | None
     facts: tuple[str, ...]
     scope: str
+    content_type: str | None = None
     verification: str | None = None
     context: dict | None = None
     rewrite: dict | None = None
@@ -48,7 +54,8 @@ class QueryPlan:
         return {
             "original": self.original, "retrieval": self.retrieval,
             "max_duration_ms": self.max_duration_ms, "facts": self.facts,
-            "scope": self.scope, "verification": self.verification or self.retrieval,
+            "scope": self.scope, "content_type": self.content_type,
+            "verification": self.verification or self.retrieval,
             "context": self.context, "rewrite": self.rewrite,
         }
 
@@ -71,8 +78,13 @@ def prepare(query):
     scope = "whole" if _WHOLE.search(normalized) else (
         "action" if _ACTION.search(normalized) else "topic"
     )
+    content_type = None
+    if scope == "whole":
+        content_type = next((kind for kind, pattern in CONTENT_TYPES.items()
+                             if pattern.search(retrieval)), None)
+        retrieval = _WHOLE.sub(" ", retrieval).strip()
     facts = tuple(key for key, (trigger, _) in _FACTS.items() if re.search(trigger, normalized))
-    return QueryPlan(query, retrieval, min(maxima, default=None), facts, scope)
+    return QueryPlan(query, retrieval, min(maxima, default=None), facts, scope, content_type)
 
 
 def supports_facts(plan, evidence):
