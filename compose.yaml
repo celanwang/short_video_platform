@@ -18,5 +18,20 @@ services:
       timeout: 3s
       retries: 15
 
+  vespa:
+    image: ${VESPA_IMAGE:-vespaengine/vespa@sha256:2c938e6e1d3cf9af90e1410921969b859ffc67432aa3552208813ad20621ce9b}
+    hostname: vespa
+    ports:
+      - "127.0.0.1:${VESPA_PORT:-58080}:8080"
+      - "127.0.0.1:${VESPA_CONFIG_PORT:-59071}:19071"
+    volumes:
+      - vespa_data:/opt/vespa/var
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:19071/state/v1/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
 volumes:
   postgres_data:
+  vespa_data:

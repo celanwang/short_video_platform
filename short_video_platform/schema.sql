@@ -104,3 +104,9 @@ $$;
 
 CREATE OR REPLACE TRIGGER validate_video_content
     BEFORE INSERT OR UPDATE ON videos FOR EACH ROW EXECUTE FUNCTION validate_video_content();
+
+CREATE TABLE IF NOT EXISTS search_indexes (
+    namespace text PRIMARY KEY,
+    generation text NOT NULL,
+    fingerprint text NOT NULL
+);

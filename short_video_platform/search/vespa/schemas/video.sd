@@ -1,0 +1,52 @@
+schema video {
+    document video {
+        field generation type string {
+            indexing: attribute
+            attribute: fast-search
+            rank: filter
+        }
+        field search_id type string {
+            indexing: attribute | summary
+            attribute: fast-search
+            rank: filter
+        }
+        field video_id type string {
+            indexing: summary
+        }
+        field content_version type long {
+            indexing: summary
+        }
+        field duration_ms type int {
+            indexing: attribute | summary
+            attribute: fast-search
+            rank: filter
+        }
+        field title type string {
+            indexing: summary
+        }
+        field description type string {
+            indexing: summary
+        }
+        field title_terms type string {
+            indexing: index
+            stemming: none
+            index: enable-bm25
+        }
+        field evidence_terms type string {
+            indexing: index
+            stemming: none
+            index: enable-bm25
+        }
+    }
+
+    fieldset default {
+        fields: title_terms, evidence_terms
+    }
+
+    rank-profile lexical {
+        first-phase {
+            expression: 1.5 * bm25(title_terms) + 3 * bm25(evidence_terms)
+        }
+        match-features: bm25(title_terms) bm25(evidence_terms)
+    }
+}

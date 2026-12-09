@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import os
 import socket
 from threading import Thread
@@ -14,8 +15,8 @@ from short_video_platform.__main__ import initialize
 from short_video_platform.db import connect
 
 
-@pytest.fixture(scope="session")
-def isolated_database():
+@contextmanager
+def database_schema():
     schema = "test_" + uuid4().hex
     with connect() as conn:
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
@@ -31,6 +32,18 @@ def isolated_database():
     finally:
         with connect() as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.fixture(scope="session")
+def isolated_database():
+    with database_schema():
+        yield
+
+
+@pytest.fixture
+def isolated_index_database():
+    with database_schema():
+        yield
 
 
 @pytest.fixture(scope="session")
