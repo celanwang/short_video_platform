@@ -1,0 +1,60 @@
+import os
+import socket
+from threading import Thread
+from time import monotonic, sleep
+from uuid import uuid4
+
+import httpx
+import pytest
+import uvicorn
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from video_player.__main__ import initialize
+from video_player.db import connect
+
+
+@pytest.fixture(scope="session")
+def isolated_database():
+    schema = "test_" + uuid4().hex
+    with connect() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            default = "postgresql://player:player@127.0.0.1:55432/video_player"
+            patch.setenv(
+                "DATABASE_URL",
+                make_conninfo(os.environ.get("DATABASE_URL", default),
+                              options=f"-c search_path={schema}"),
+            )
+            yield
+    finally:
+        with connect() as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.fixture(scope="session")
+def base_url(isolated_database, tmp_path_factory):
+    with pytest.MonkeyPatch.context() as patch, socket.socket() as listener:
+        patch.setenv("PLAYER_DATA_DIR", str(tmp_path_factory.mktemp("player")))
+        initialize()
+        listener.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config("video_player.app:app", log_level="warning"))
+        thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            deadline = monotonic() + 10
+            while thread.is_alive() and not server.started and monotonic() < deadline:
+                sleep(0.02)
+            assert server.started, "Uvicorn failed to start"
+            yield url
+        finally:
+            server.should_exit = True
+            thread.join(10)
+
+
+@pytest.fixture
+def client(base_url):
+    with httpx.Client(base_url=base_url, timeout=5) as http:
+        yield http
