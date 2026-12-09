@@ -7,8 +7,11 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .db import connect
-from .decisions import advertisement, recommend, search_catalog
+from .decisions import advertisement, recommend, search_sponsor
 from .identity import session_id
+from .search.query import prepare
+from .search.service import search_catalog
+from .search.vespa_client import IndexUnavailable
 from .settings import EXPOSURE_POLICY
 
 
@@ -98,21 +101,25 @@ def make_item(session, request_id, position, video, candidate):
         "play_url": f"/media/{video['media_key']}",
         "start_ms": candidate.start_ms,
         "duration_ms": video["duration_ms"],
+        "content_version": video["content_version"],
     }
     if candidate.creative_id is not None:
         item["ad"] = advertisement(session, entry_id, video["id"], candidate.creative_id)
+    if candidate.search_evidence is not None:
+        item["evidence"] = candidate.search_evidence
     return item
 
 
 def decision_for(conn, session, scene, query, source_entry, source_request):
-    videos = {
-        row["id"]: row for row in conn.execute("SELECT * FROM videos ORDER BY id")
-    }
     if scene == "search":
         if source_entry:
             find_entry(conn, session, source_entry)
-        return videos, *search_catalog(videos, query)
+        videos, choices, decision = search_catalog(conn, prepare(query))
+        return videos, search_sponsor(query, choices), decision
 
+    videos = {
+        row["id"]: row for row in conn.execute("SELECT * FROM videos WHERE is_visible ORDER BY id")
+    }
     current_video = None
     if source_request:
         source = list_for_session(conn, session, source_request)
@@ -121,7 +128,8 @@ def decision_for(conn, session, scene, query, source_entry, source_request):
         if source["source_entry_id"]:
             _, _, current = find_entry(conn, session, source["source_entry_id"])
             current_video = current["video_id"]
-    return videos, *recommend(conn, session, source_request, current_video)
+    choices, decision = recommend(conn, session, source_request, current_video)
+    return videos, [choice for choice in choices if choice.video_id in videos], decision
 
 
 def get_list(session, scene, key, *, query=None, source_entry=None, source_request=None):
@@ -145,7 +153,21 @@ def get_list(session, scene, key, *, query=None, source_entry=None, source_reque
             return {"request_id": previous["id"], "items": previous["items"]}
 
         request_id = uuid4().hex
-        videos, choices, decision = decision_for(conn, session, scene, *args)
+        try:
+            videos, choices, decision = decision_for(conn, session, scene, *args)
+        except IndexUnavailable as exc:
+            conn.execute("""
+                INSERT INTO search_failures (id, query, source_entry_id, decision)
+                VALUES (%s, %s, %s, %s)
+                """, (request_id, query, source_entry, Jsonb({
+                    "status": "index_unavailable", "query_plan": prepare(query).snapshot(),
+                    "reason": str(exc),
+                })))
+            conn.commit()
+            raise HTTPException(
+                503, {"code": "search_unavailable", "request_id": request_id},
+                headers={"Retry-After": "1"},
+            ) from exc
         items = [
             make_item(session, request_id, position, videos[candidate.video_id], candidate)
             for position, candidate in enumerate(choices, 1)

@@ -1,4 +1,4 @@
-"""Deterministic local adapters for search, recommendation and advertising."""
+"""Deterministic local adapters for recommendation and advertising."""
 
 from dataclasses import dataclass
 
@@ -10,6 +10,7 @@ class Candidate:
     video_id: str
     start_ms: int = 0
     creative_id: str | None = None
+    search_evidence: dict | None = None
 
 
 TUTORIAL = Candidate("A")
@@ -19,17 +20,10 @@ STAKE = Candidate("D")
 CREATIVES = {"camp-kit": {"label": "广告", "landing_url": "/sponsor"}}
 
 
-def search_catalog(videos, query):
-    phrase = query.strip().casefold()
-    matches = [
-        Candidate(video["id"], segment["start_ms"])
-        for video in videos.values()
-        for segment in video["segments"]
-        if phrase in segment["text"].casefold()
-    ]
-    if "装备包" in phrase and CAMP_KIT_AD.video_id in videos:
-        return [CAMP_KIT_AD, *matches], {"rule": "segment_text_match_with_sponsor"}
-    return matches, {"rule": "segment_text_match"}
+def search_sponsor(query, choices):
+    if "装备包" in query and any(item.video_id == CAMP_KIT_AD.video_id for item in choices):
+        return [CAMP_KIT_AD, *choices]
+    return choices
 
 
 def recommend(conn, session, source, current_video):

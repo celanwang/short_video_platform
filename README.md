@@ -2,12 +2,13 @@
 
 Short video playback, search, recommendations, and ads.
 
-单机短视频平台，当前提供可播放的搜索结果和推荐流。浏览器用 HTML5 video 播放本地 MP4，FastAPI 提供列表和事件接口，PostgreSQL 保存视频、列表快照和播放事件。搜索、推荐、广告由可替换的本地规则提供。[播放器设计](https://q0kyes8lnt5.feishu.cn/wiki/Ms3Qw6zqbiWigCk8aYqcNntdnXA)
+单机短视频平台，当前提供可播放的搜索结果和推荐流。浏览器用 HTML5 video 播放本地 MP4，FastAPI 提供列表和事件接口，PostgreSQL 保存视频、列表快照和播放事件。自然搜索使用单节点 Vespa。推荐和广告由本地规则提供。[视频搜索设计](https://q0kyes8lnt5.feishu.cn/wiki/CkJBwLE37iLRDikwNIzcTQfznIc) · [播放器设计](https://q0kyes8lnt5.feishu.cn/wiki/Ms3Qw6zqbiWigCk8aYqcNntdnXA)
 
 ## 项目目录
 
 - `short_video_platform/player/` 包含浏览器播放器、待发事件队列及事件写入接口。
-- `short_video_platform/lists.py` 编排搜索与推荐列表，`decisions.py` 提供当前的本地候选规则。
+- `short_video_platform/lists.py` 编排搜索与推荐列表，`decisions.py` 提供推荐和广告规则。
+- `short_video_platform/search/` 包含索引、中文词法检索、证据校验和起播定位。
 - `catalog.py`、`db.py`、`schema.sql` 和 `replay.py` 管理素材、存储与请求回放，位于平台包根目录。
 - `tests/` 覆盖接口、数据库和真实浏览器交互。
 
@@ -17,18 +18,22 @@ Short video playback, search, recommendations, and ads.
 
 ```sh
 uv sync --locked
-docker compose up -d --wait db
+docker compose up -d --wait db vespa
 uv run --locked python -m short_video_platform init
+uv run --locked python -m short_video_platform search-deploy
+uv run --locked python -m short_video_platform search-index
 uv run --locked uvicorn short_video_platform.app:app --host 127.0.0.1 --port 8000
 ```
 
-打开 [播放器](http://127.0.0.1:8000/)。`init` 初始化三张业务表、写入种子数据，并用依赖内的 FFmpeg 生成四条可拖动的无声 MP4。媒体保存在 `var/media-v1/`。同一目录重复运行会复用已经生成的文件。服务端签名密钥默认也保存在 `var/`。
+打开 [播放器](http://127.0.0.1:8000/)。`init` 初始化 PostgreSQL 表、写入种子数据，并用依赖内的 FFmpeg 生成四条可拖动的无声 MP4。媒体保存在 `var/media-v1/`。重复执行会复用已有媒体，并保留已经编辑的视频记录。服务端签名密钥默认也保存在 `var/`。
 
 Docker Hub 无法连接时，可以在启动数据库前运行 `export POSTGRES_IMAGE=mirror.gcr.io/library/postgres:17-alpine`。默认数据库地址是 `postgresql://player:player@127.0.0.1:55432/video_player`。已有本地 PostgreSQL 实例时，可跳过 Compose 并在初始化、启动、测试和回放前设置 `DATABASE_URL`。如果调整 Compose 的 `POSTGRES_PORT`，请同步更新连接地址。
 
 从旧目录迁移时，连同 `var/` 保留媒体和签名密钥，在新目录运行 `uv sync --locked` 重建虚拟环境。Compose 继续使用项目名 `video_player`，默认沿用 `video_player_postgres_data` 数据卷；原有 `DATABASE_URL`、`PLAYER_DATA_DIR` 和 `PLAYER_SECRET` 配置仍然有效。
 
-停止服务使用 Ctrl-C，停止数据库使用 `docker compose stop db`。数据库使用持久卷，重复启动可继续查询之前的列表。
+停止服务使用 Ctrl-C，停止依赖服务使用 `docker compose stop db vespa`。PostgreSQL 和 Vespa 各自使用持久卷。
+
+该流程只使用中文 BM25，无需模型权重。更新标题、字幕、动作描述或上下架后，运行 `search-index` 发布新一代索引。使用 `search-rebuild` 重新写入同一份素材。Vespa 查询和部署默认绑定本机 58080 和 59071。使用其他端口时，同步设置 `VESPA_URL` 和 `VESPA_CONFIG_URL`。同一个 `SEARCH_NAMESPACE` 须由同一个 PostgreSQL 数据库管理。
 
 ## 浏览器复现
 
@@ -42,7 +47,7 @@ Docker Hub 无法连接时，可以在启动数据库前运行 `export POSTGRES_
 
 ## 测试
 
-数据库保持运行。在仓库根目录执行：
+保持 PostgreSQL 与已部署应用的 Vespa 运行。在仓库根目录执行：
 
 ```sh
 uv run --locked playwright install chromium
@@ -51,7 +56,7 @@ uv run --locked pytest -q
 
 Linux 缺少浏览器系统依赖时，可用 `uv run --locked playwright install --with-deps chromium`。也可用 `PLAYWRIGHT_CHANNEL=chrome` 运行已安装的 Google Chrome。仅运行数据库、媒体和接口用例时，执行 `uv run --locked pytest -q --ignore=tests/test_browser.py`。
 
-测试连接真实 PostgreSQL，用临时 schema 和临时媒体目录，结束后清理测试 schema。数据库账号需要能创建 schema。浏览器用例涵盖 C 预取零曝光、A 自动定位零主动 seek、回拖与恢复、D 的新列表归因、B 的广告动作和自然播完。故障用例可单独运行：
+测试连接真实 PostgreSQL 和 Vespa，使用临时 schema、媒体目录和索引命名空间，结束后清理测试索引和 schema。数据库账号需要能创建 schema。浏览器用例涵盖 C 预取零曝光、A 自动定位零主动 seek、回拖与恢复、D 的新列表归因、B 的广告动作和自然播完。故障用例可单独运行：
 
 ```sh
 uv run --locked pytest -q -s tests/test_browser.py -k 'timed_out or late_list or failed_feed_refresh'
@@ -81,6 +86,7 @@ uv run --locked python -m short_video_platform replay "$REQUEST_ID"
 - 会话由服务端签名 Cookie 识别。并发调用列表前，先通过 `GET /` 或一次成功的列表请求建立会话。
 - 列表请求携带 `Idempotency-Key`。相同会话、接口、键和请求内容会取回原列表，且保留广告令牌。同键内容改变返回 409。可选字段缺省与 `null` 等价。
 - 展示项以原样 `entry_id` 关联保存的列表位置。客户端发送 `event_id`、`entry_id`、`type`、带时区的 `occurred_at`，并按类型提供 `from_ms`、`to_ms` 或 `ad_token`。一次事务写入整批。已保存的事件 ID 内容冲突返回 409，每个展示项只保存一次有效曝光。
-- 搜索按已知片段文本匹配。首次顺序为 A、C、B、D。搜后根据当次搜索已提交的 A 向后 seek 优先返回未曝光的 D，默认优先返回 C。已曝光视频从后续推荐中移除。每个候选展示可选关联创意，有创意才签发广告令牌。令牌绑定会话、展示项、视频和创意。
+- 搜索返回自然项的起播点，回放记录素材版本、证据区间及文字、排名依据和索引版本。无证据时返回 200 和空列表，索引故障返回 503 与一个可回放的失败请求 ID，原键可以重试。
+- 推荐首次顺序为 A、C、B、D。搜后根据当次搜索已提交的 A 向后 seek 优先返回未曝光的 D，默认优先返回 C。已曝光视频从后续推荐中移除。每个候选展示可选关联创意，有创意才签发广告令牌。令牌绑定会话、展示项、视频和创意。
 - 返回时事件发送窗口为 900 毫秒。超时后先用服务端已确认状态取推荐，浏览器保留原 ID 并自动重试。待发队列保存在同会话的当前浏览器标签页中，刷新页面可恢复。
 - 搜后刷新推荐失败时，播放器保留恢复后的视频与播放状态，并显示重试入口。新的待播列表成功加载后，切换和预取才恢复。

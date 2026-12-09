@@ -13,6 +13,8 @@ from psycopg.conninfo import make_conninfo
 
 from short_video_platform.__main__ import initialize
 from short_video_platform.db import connect
+from short_video_platform.search.index import index_catalog
+from short_video_platform.search.vespa_client import Vespa
 
 
 @contextmanager
@@ -47,10 +49,22 @@ def isolated_index_database():
 
 
 @pytest.fixture(scope="session")
-def base_url(isolated_database, tmp_path_factory):
+def search_namespace():
+    with pytest.MonkeyPatch.context() as patch:
+        namespace = "test-" + uuid4().hex
+        patch.setenv("SEARCH_NAMESPACE", namespace)
+        yield namespace
+        with Vespa(timeout=30) as vespa:
+            vespa.remove_inactive(namespace, None)
+
+
+@pytest.fixture(scope="session")
+def base_url(isolated_database, search_namespace, tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch, socket.socket() as listener:
         patch.setenv("PLAYER_DATA_DIR", str(tmp_path_factory.mktemp("player")))
         initialize()
+        with connect() as conn:
+            index_catalog(conn)
         listener.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{listener.getsockname()[1]}"
         server = uvicorn.Server(uvicorn.Config("short_video_platform.app:app", log_level="warning"))

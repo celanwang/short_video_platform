@@ -1,0 +1,75 @@
+from dataclasses import dataclass
+import re
+import unicodedata
+
+
+_DIGITS = "零一二三四五六七八九"
+_COUNT = r"[0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十百]+"
+_UNIT = {"小时": 3_600_000, "分钟": 60_000, "分": 60_000, "秒": 1000}
+_DURATION = re.compile(
+    rf"(?:(?P<before>不超过|最多|少于|不到|低于)\s*)?"
+    rf"(?P<count>{_COUNT})\s*(?P<unit>小时|分钟|分|秒)\s*(?P<after>之?以内|之?内|以下)?"
+)
+_FACTS = {
+    "wind_rating": (r"抗风等级|防风等级|(?:扛|抗|耐|挡|抵御).{0,5}(?:级风|多大.{0,2}风)|几级风",
+                    rf"(?:{_COUNT})\s*级(?:大?风)?"),
+    "price": (r"价格|售价|多少钱|什么价|卖多少|价钱",
+              rf"(?:(?:{_COUNT})\s*(?:元|块钱|人民币)|[¥￥]\s*\d)"),
+    "capacity": (r"额定.{0,6}几人|能住几人|能睡几人|容纳.{0,2}(?:人数|几人)|住多少人",
+                 rf"(?:额定|容纳|可住|可睡).{{0,8}}(?:{_COUNT})\s*(?:人|位)"),
+}
+_WHOLE = re.compile(r"完整|从头|全程|一遍|全部流程|从零开始")
+_ACTION = re.compile(r"怎么|怎样|如何|步骤|演示|先.{0,5}(?:搭|撑|装|敲|固定)|哪一层")
+
+
+def _chinese_integer(text):
+    value, digit = 0, 0
+    for character in text.replace("两", "二"):
+        if character in _DIGITS:
+            digit = _DIGITS.index(character)
+        else:
+            value += (digit or 1) * {"十": 10, "百": 100}[character]
+            digit = 0
+    return value + digit
+
+
+@dataclass(frozen=True)
+class QueryPlan:
+    original: str
+    retrieval: str
+    max_duration_ms: int | None
+    facts: tuple[str, ...]
+    scope: str
+
+    def snapshot(self):
+        return {
+            "original": self.original, "retrieval": self.retrieval,
+            "max_duration_ms": self.max_duration_ms, "facts": self.facts,
+            "scope": self.scope,
+        }
+
+
+def prepare(query):
+    normalized = unicodedata.normalize("NFKC", query).strip()
+    maxima = []
+
+    def duration(match):
+        before, after = match["before"], match["after"]
+        if not (before or after):
+            return match[0]
+        count = match["count"]
+        number = float(count) if count[0].isascii() else _chinese_integer(count)
+        exclusive = before in {"少于", "不到", "低于"}
+        maxima.append(min(2_147_483_647, int(number * _UNIT[match["unit"]]) - exclusive))
+        return " "
+
+    retrieval = _DURATION.sub(duration, normalized).strip()
+    scope = "whole" if _WHOLE.search(normalized) else (
+        "action" if _ACTION.search(normalized) else "topic"
+    )
+    facts = tuple(key for key, (trigger, _) in _FACTS.items() if re.search(trigger, normalized))
+    return QueryPlan(query, retrieval, min(maxima, default=None), facts, scope)
+
+
+def supports_facts(plan, evidence):
+    return all(re.search(_FACTS[key][1], evidence) for key in plan.facts)

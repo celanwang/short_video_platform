@@ -21,7 +21,7 @@ def documents(videos, evidence_level):
         base["title_terms"] = indexed_text(base["title"])
         description = base["description"] if evidence_level != "title" else ""
         yield "video", {
-            **base, "search_id": video_id, "description": description,
+            **base, "search_id": f"v:{video_id}", "description": description,
             "evidence_terms": indexed_text(description),
         }
         if evidence_level == "title":
@@ -31,7 +31,7 @@ def documents(videos, evidence_level):
             if not segment.transcript and not action:
                 continue
             yield "segment", {
-                **base, "search_id": f"{video_id}:{segment.id}", "segment_id": segment.id,
+                **base, "search_id": f"s:{video_id}:{segment.id}", "segment_id": segment.id,
                 "description": "", "start_ms": segment.start_ms, "end_ms": segment.end_ms,
                 "transcript": segment.transcript, "action": action,
                 "evidence_terms": indexed_text(f"{segment.transcript} {action}"),

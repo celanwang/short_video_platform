@@ -14,6 +14,13 @@ def replay(request_id):
             (request_id,),
         ).fetchone()
         if not saved:
+            failed = conn.execute("""
+                SELECT id AS request_id, 'search' AS scene, query, source_entry_id,
+                       created_at, decision
+                FROM search_failures WHERE id = %s
+                """, (request_id,)).fetchone()
+            if failed:
+                return {**failed, "items": [], "source_request_id": None, "late_rewatch_events": []}
             raise LookupError(f"Unknown request_id: {request_id}")
 
         decision = saved["decision"]

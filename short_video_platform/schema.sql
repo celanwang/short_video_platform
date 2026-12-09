@@ -110,3 +110,12 @@ CREATE TABLE IF NOT EXISTS search_indexes (
     generation text NOT NULL,
     fingerprint text NOT NULL
 );
+
+-- Failed attempts have a replay ID without consuming a successful list's idempotency key.
+CREATE TABLE IF NOT EXISTS search_failures (
+    id text PRIMARY KEY,
+    query text NOT NULL,
+    source_entry_id text,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    decision jsonb NOT NULL
+);

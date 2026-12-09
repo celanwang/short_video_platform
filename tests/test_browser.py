@@ -424,3 +424,20 @@ def test_exposure_visibility_and_watch_interruptions(base_url, page):
     assert abs(watches[0]["to_ms"] - round(waiting * 1000)) <= 40
     assert abs(watches[1]["from_ms"] - round(playing * 1000)) <= 40
     assert sum(row["type"] == "impression" and row["position"] == 1 for row in rows) == 1
+
+
+def test_search_plays_action_and_whole_tutorial_and_displays_no_answer(base_url, page):
+    initial_feed(page, base_url)
+    action = open_search(page, "雨天怎么先搭外帐")
+    assert [(item["video_id"], item["start_ms"]) for item in action["items"]] == [("A", 35000)]
+    page.get_by_role("button", name="雨天先搭外帐 0:35").click()
+    wait_position(page, 35, 35.9)
+    assert all(row["type"] != "seek" for row in stored_events(action["request_id"]))
+
+    whole = open_search(page, "完整的雨天搭帐教程")
+    assert (whole["items"][0]["video_id"], whole["items"][0]["start_ms"]) == ("A", 0)
+    page.get_by_role("button", name="雨天先搭外帐 0:00").click()
+    wait_position(page, 0.15, 1)
+    missing = open_search(page, "这款帐篷能扛几级风")
+    assert missing["items"] == []
+    expect(page.locator("#status")).to_have_text("没有找到相关片段。")
