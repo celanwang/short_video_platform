@@ -1,2 +1,73 @@
 # video_player
+
 Short video playback and event tracking.
+
+在单机上运行的短视频播放器。浏览器用 HTML5 video 播放本地 MP4，FastAPI 提供列表和事件接口，PostgreSQL 保存视频、列表快照和播放事件。搜索、推荐、广告由可替换的本地规则提供。[播放器设计](https://q0kyes8lnt5.feishu.cn/wiki/Ms3Qw6zqbiWigCk8aYqcNntdnXA)
+
+## 从干净环境启动
+
+准备 Python 3.11+、[uv](https://docs.astral.sh/uv/)、Docker Compose v2，以及支持 H.264 的浏览器。在仓库根目录运行：
+
+```sh
+uv sync --locked
+docker compose up -d --wait db
+uv run --locked python -m video_player init
+uv run --locked uvicorn video_player.app:app --host 127.0.0.1 --port 8000
+```
+
+打开 [播放器](http://127.0.0.1:8000/)。`init` 初始化三张业务表、写入种子数据，并用依赖内的 FFmpeg 生成四条可拖动的无声 MP4。媒体保存在 `var/media-v1/`。同一目录重复运行会复用已经生成的文件。服务端签名密钥默认也保存在 `var/`。
+
+Docker Hub 无法连接时，可以在启动数据库前运行 `export POSTGRES_IMAGE=mirror.gcr.io/library/postgres:17-alpine`。默认数据库地址是 `postgresql://player:player@127.0.0.1:55432/video_player`。已有本地 PostgreSQL 实例时，可跳过 Compose 并在初始化、启动、测试和回放前设置 `DATABASE_URL`。如果调整 Compose 的 `POSTGRES_PORT`，请同步更新连接地址。
+
+停止服务使用 Ctrl-C，停止数据库使用 `docker compose stop db`。数据库使用持久卷，重复启动可继续查询之前的列表。
+
+## 浏览器复现
+
+1. 打开页面，推荐流从外帐教程 A 开始播放，下一条显示自然对比 C。此时 C 已开始预取。
+2. 输入 “雨天怎么搭外帐”，点击搜索，打开标有 `0:35` 的结果。教程 A 共 60 秒，从第 35 秒开始播放。
+3. 播到约 `0:48` 时，把 **播放进度** 向后拖到 `0:35`，然后点 **返回推荐流**。原展示项和离开时的位置恢复，下一条应为地钉操作特写 D。
+4. 点击 **下一条** 播放 D，再继续到商品视频 B。B 的广告标识在标题上方，**查看商品** 打开本地落地页。播放器的播放、暂停和滑块照常可用。
+
+进度条支持键盘调节。曝光要求当前视频在前台、至少 50% 可见且连续满足 1 秒，口径版本为 `visible-v1`。时间位置以整数毫秒记录。播放满 15 秒可分段上报，暂停、缓冲、切到后台、拖动和切换时会结算当前区间。
+
+## 测试
+
+数据库保持运行。在仓库根目录执行：
+
+```sh
+uv run --locked playwright install chromium
+uv run --locked pytest -q
+```
+
+Linux 缺少浏览器系统依赖时，可用 `uv run --locked playwright install --with-deps chromium`。也可用 `PLAYWRIGHT_CHANNEL=chrome` 运行已安装的 Google Chrome。仅运行数据库、媒体和接口用例时，执行 `uv run --locked pytest -q --ignore=tests/test_browser.py`。
+
+测试连接真实 PostgreSQL，用临时 schema 和临时媒体目录，结束后清理测试 schema。数据库账号需要能创建 schema。浏览器用例涵盖 C 预取零曝光、A 自动定位零主动 seek、回拖与恢复、D 的新列表归因、B 的广告动作和自然播完。故障用例可单独运行：
+
+```sh
+uv run --locked pytest -q -s tests/test_browser.py -k 'timed_out or late_list'
+```
+
+## 回放
+
+在浏览器开发者工具的 Network 面板中，找到返回推荐流时的 `POST /feed`，复制响应里的 `request_id`。
+
+```sh
+REQUEST_ID='替换为响应中的 request_id'
+uv run --locked python -m video_player replay "$REQUEST_ID"
+```
+
+输出为 JSON，`items` 按当时返回的顺序列出展示项、起播点和广告身份。确认回看的决策记录 `decision.rule = "tutorial_rewatch"` 与实际采用的 `rewatch_event_id`。上报超时的路径记录 `search_return_default`。若该回看在决策创建后才收到，`late_rewatch_events` 可看到其收发时间，原顺序和决策依据仍由保存的快照给出。浏览器测试在临时 schema 内调用同一回放命令并断言这两种结果。
+
+## 接口与本地规则
+
+| 接口 | 请求 |
+| --- | --- |
+| `POST /search` | `query`，可选 `source_entry_id` |
+| `POST /feed` | 初次传 `{}`，从搜索返回时可传 `source_request_id` |
+| `POST /events` | `events` 数组，每批 1–100 条，提交后返回 204 |
+
+- 会话由服务端签名 Cookie 识别。并发调用列表前，先通过 `GET /` 或一次成功的列表请求建立会话。
+- 列表请求携带 `Idempotency-Key`。相同会话、接口、键和请求内容会取回原列表，且保留广告令牌。同键内容改变返回 409。可选字段缺省与 `null` 等价。
+- 展示项以原样 `entry_id` 关联保存的列表位置。客户端发送 `event_id`、`entry_id`、`type`、带时区的 `occurred_at`，并按类型提供 `from_ms`、`to_ms` 或 `ad_token`。一次事务写入整批。已保存的事件 ID 内容冲突返回 409，每个展示项只保存一次有效曝光。
+- 搜索按已知片段文本匹配。首次顺序为 A、C、B、D。搜后根据当次搜索已提交的 A 向后 seek 优先返回未曝光的 D，默认优先返回 C。已曝光视频从后续推荐中移除。广告 B 的令牌绑定会话、展示项、视频和创意。
+- 返回时事件发送窗口为 900 毫秒。超时后先用服务端已确认状态取推荐，浏览器保留原 ID 并自动重试。待发队列保存在同会话的当前浏览器标签页中，刷新页面可恢复。
