@@ -38,16 +38,17 @@ def tarp(draw, x, y, width, color, left_rise=53):
     draw.polygon([(mid, y - left_rise), (mid + 23, y + 12), (end, y + 12)], fill="#c68a48")
 
 
-def draw_shelter(draw, frame, accent):
-    tarp(draw, 54, 333, 252, accent, 60)
+def draw_shelter(draw, frame, accent, action_start_ms):
+    time_ms = frame * 1000 / FPS
+    rise = max(0, min(46, int((time_ms - action_start_ms) * 46 / 1500)))
+    tarp(draw, 54, 333, 252, accent, 14 + rise)
     for index in range(34):
         x = (index * 67 + frame * 2) % WIDTH
         y = 164 + (index * 31 + frame * 9) % 251
         draw.line([(x, y), (x - 5, y + 11)], "#b1c8b6", width=1)
-    seconds = frame / FPS
-    return ("Read the wind and pick a high spot" if seconds < 18 else
-            "Lay out the ridge line and corners" if seconds < 35 else
-            "Raise the rain tarp first" if seconds < 48 else
+    return ("Read the wind and pick a high spot" if time_ms < 18_000 else
+            "Lay out the ridge line and corners" if time_ms < action_start_ms else
+            "Raise the rain tarp first" if time_ms < 48_000 else
             "Tension the corners and check runoff")
 
 
@@ -89,7 +90,7 @@ def draw_stake(draw, frame, accent):
     return "Angle the stake away from the tarp"
 
 
-def make_frame(video_id, frame, count):
+def make_frame(video_id, frame, count, action_start_ms):
     background, forest, accent, title = PALETTES[video_id]
     image = Image.new("RGB", (WIDTH, HEIGHT), background)
     draw = ImageDraw.Draw(image)
@@ -99,7 +100,10 @@ def make_frame(video_id, frame, count):
                   (339, 465), (21, 465)], fill=forest)
     for x, y in ((33, 383), (303, 397), (76, 442), (257, 453)):
         draw.line((x, y, x + 29, y), fill=background, width=2)
-    caption = SCENES[video_id](draw, frame, accent)
+    if video_id == "A":
+        caption = draw_shelter(draw, frame, accent, action_start_ms)
+    else:
+        caption = SCENES[video_id](draw, frame, accent)
     text(draw, (21, 32), f"FIELD NOTES  /  {video_id}", 17, accent)
     text(draw, (21, 65), title, 28)
     text(draw, (21, 485), caption, 19)
@@ -109,32 +113,36 @@ def make_frame(video_id, frame, count):
     return image
 
 
-SCENES = {"A": draw_shelter, "B": draw_kit, "C": draw_comparison, "D": draw_stake}
+SCENES = {"B": draw_kit, "C": draw_comparison, "D": draw_stake}
+
+
+def generate_video(video_id, media_key, duration_ms, *, action_start_ms=35_000):
+    output = media_dir()
+    output.mkdir(parents=True, exist_ok=True)
+    target = output / media_key
+    if target.exists():
+        return
+    frame_count = duration_ms * FPS // 1000
+    with NamedTemporaryFile(dir=output, suffix=".mp4", delete=False) as temporary:
+        staging = Path(temporary.name)
+    try:
+        with subprocess.Popen(
+            [get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo",
+             "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS),
+             "-i", "-", "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p",
+             "-preset", "fast", "-crf", "24", "-movflags", "+faststart", str(staging)],
+            stdin=subprocess.PIPE,
+        ) as ffmpeg:
+            for frame in range(frame_count):
+                ffmpeg.stdin.write(make_frame(video_id, frame, frame_count, action_start_ms).tobytes())
+            ffmpeg.stdin.close()
+            if ffmpeg.wait():
+                raise RuntimeError(f"FFmpeg could not generate {media_key}")
+        staging.replace(target)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def generate_media():
-    output = media_dir()
-    output.mkdir(parents=True, exist_ok=True)
     for video_id, _, media_key, duration, _ in VIDEOS:
-        target = output / media_key
-        if target.exists():
-            continue
-        frame_count = duration * FPS // 1000
-        with NamedTemporaryFile(dir=output, suffix=".mp4", delete=False) as temporary:
-            staging = Path(temporary.name)
-        try:
-            with subprocess.Popen(
-                [get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo",
-                 "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS),
-                 "-i", "-", "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p",
-                 "-preset", "fast", "-crf", "24", "-movflags", "+faststart", str(staging)],
-                stdin=subprocess.PIPE,
-            ) as ffmpeg:
-                for frame in range(frame_count):
-                    ffmpeg.stdin.write(make_frame(video_id, frame, frame_count).tobytes())
-                ffmpeg.stdin.close()
-                if ffmpeg.wait():
-                    raise RuntimeError(f"FFmpeg could not generate {media_key}")
-            staging.replace(target)
-        finally:
-            staging.unlink(missing_ok=True)
+        generate_video(video_id, media_key, duration)

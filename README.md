@@ -88,6 +88,55 @@ Linux 缺少浏览器系统依赖时，可用 `uv run --locked playwright instal
 uv run --locked pytest -q -s tests/test_browser.py -k 'timed_out or late_list or failed_feed_refresh'
 ```
 
+## 隔离验收与评测
+
+在运行中的开发环境旁另建 Compose 项目。以下例子使用独立的数据库、Vespa 卷、媒体目录、签名密钥和端口。所有终端沿用同一组变量。
+
+```sh
+export POSTGRES_PORT=55436 VESPA_PORT=58082 VESPA_CONFIG_PORT=59072
+export DATABASE_URL=postgresql://player:player@127.0.0.1:55436/video_player
+export VESPA_URL=http://127.0.0.1:58082 VESPA_CONFIG_URL=http://127.0.0.1:59072
+export SEARCH_NAMESPACE=acceptance-final PLAYER_DATA_DIR=/tmp/svp-search-final/player
+docker compose -p svp-search-final up -d --wait db vespa
+uv sync --locked
+uv run --locked python -m short_video_platform init
+uv run --locked python -m short_video_platform search-deploy
+uv run --locked python -m short_video_platform search-index
+uv run --locked playwright install chromium
+```
+
+在 35 秒的原始素材上，先比较三种证据配置。开启模型服务后，再用同一个带动作描述的索引比较三种召回策略和固定候选上的重排。
+
+```sh
+(
+  for level in title transcript action; do
+    export SEARCH_NAMESPACE="acceptance-eval-${level}"
+    uv run --locked python -m short_video_platform search-index --evaluation --evidence "$level"
+    uv run --locked python -m short_video_platform search-eval --budget 4 > "eval-${level}.json"
+  done
+  export SEARCH_NAMESPACE=acceptance-eval-action SEARCH_MODEL_URL=http://127.0.0.1:58081
+  uv run --locked python -m short_video_platform search-index --evaluation --embeddings
+  uv run --locked python -m short_video_platform search-eval \
+    --recall lexical vector hybrid --rerank --budget 4 > eval-models.json
+)
+SEARCH_REAL_REWRITE_TEST_URL=http://127.0.0.1:58081 \
+  uv run --locked pytest -q -s tests/test_search_context.py
+```
+
+每种召回策略最多输出 4 个视频或片段候选。重排对照复用同一次召回及同一批通过证据筛选的候选。JSON 按开发集与留出集分组，保存各查询的候选来源、结果与耗时。实验索引加入雨中风景反例，并在三个证据配置中统一排除简介。可用 `--split holdout` 只复现留出集。[本地验收记录](docs/search-evaluation.md)
+
+在平台终端启动服务，再从另一个配置了相同变量的终端复现修订：
+
+```sh
+uv run --locked uvicorn short_video_platform.app:app --host 127.0.0.1 --port 58083
+```
+
+```sh
+uv run --locked python -m scripts.search_revision --base-url http://127.0.0.1:58083
+```
+
+脚本使用 Chromium 播放原始素材，生成带新动作位置的 MP4，将隔离库中 A 的片段从 35 秒移到 42 秒并重新索引。它验证新请求获得 42 秒，旧键重试和回放仍保留旧媒体与 35 秒证据，并输出两个可回放的请求 ID。脚本使用初始种子数据，每个干净环境运行一次。
+
 ## 回放
 
 在浏览器开发者工具的 Network 面板中，找到返回推荐流时的 `POST /feed`，复制响应里的 `request_id`。

@@ -27,18 +27,17 @@ def valid_match(video, match, max_duration_ms):
 def search_catalog(conn, plan):
     recalled = retrieve(conn, plan)
     matches = match_candidates(plan, recalled.hits, recalled.actual)
-    ids = list(dict.fromkeys(match.hit["video_id"] for match in matches))
+    ordered, reranker = rank_matches(plan, matches, os.environ.get("SEARCH_RERANK") == "1")
+    ids = list(dict.fromkeys(match.hit["video_id"] for match in ordered))
     videos = {
         row["id"]: row for row in conn.execute("""
-            SELECT * FROM videos WHERE is_visible AND id = ANY(%s::text[])
+            SELECT * FROM videos WHERE is_visible AND id = ANY(%s::text[]) FOR SHARE
             """, (ids,))
     } if ids else {}
-    matches = [
-        match for match in matches
+    ranked = best_per_video(
+        match for match in ordered
         if valid_match(videos.get(match.hit["video_id"]), match, plan.max_duration_ms)
-    ]
-    ordered, reranker = rank_matches(plan, matches, os.environ.get("SEARCH_RERANK") == "1")
-    ranked = best_per_video(ordered)
+    )
     choices = [
         Candidate(match.hit["video_id"], match.start_ms, search_evidence={
             **match.evidence, "search_id": match.hit["search_id"], "score": match.score,
