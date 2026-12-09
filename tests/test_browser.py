@@ -292,6 +292,64 @@ def test_late_list_and_prefetch_leave_new_queue_intact(base_url, page):
     assert {(row["position"], row["type"]) for row in rows} == {(1, "impression")}
 
 
+def test_failed_feed_refresh_withholds_stale_tail_until_retry_succeeds(base_url, page):
+    prefetched_c = []
+    page.on("request", lambda request: prefetched_c.append(request.url)
+            if request.url.endswith("/media/C.mp4") else None)
+    with page.expect_response(lambda r: r.url.endswith("/media/C.mp4") and r.ok):
+        initial = initial_feed(page, base_url)
+    original_entry = initial["items"][0]["entry_id"]
+    wait_position(page, 0.4, 3)
+    page.get_by_role("button", name="暂停").click()
+    original_position = page.locator("video").evaluate("(v) => v.currentTime")
+    search = open_tutorial(page, fast=True)
+    rewatch(page)
+
+    allow_refresh = False
+    failed_requests = []
+
+    def fail_feed(route):
+        if allow_refresh:
+            route.continue_()
+        else:
+            failed_requests.append(route.request.post_data_json)
+            route.fulfill(status=503, json={"detail": "temporarily unavailable"})
+
+    page.route("**/feed", fail_feed)
+    next_button = page.get_by_role("button", name="下一条 →")
+    retry_button = page.get_by_role("button", name="重试获取推荐")
+    page.get_by_role("button", name="返回推荐流").click()
+    for failure_count in (2, 4):
+        if failure_count == 4:
+            retry_button.click()
+        expect(retry_button).to_be_visible()
+        expect(page.locator("#status")).to_have_text("未能获取推荐，请重试。")
+        expect(next_button).to_be_disabled()
+        expect(page.locator("#next-title")).to_have_attribute("data-entry-id", "")
+        assert current_entry(page) == original_entry
+        wait_position(page, original_position - 0.08, original_position + 0.08)
+        assert page.locator("video").evaluate("(v) => v.paused")
+        assert len(failed_requests) == failure_count
+        assert len(prefetched_c) == 1
+    assert failed_requests == [{"source_request_id": search["request_id"]}] * 4
+
+    allow_refresh = True
+    with page.expect_response(lambda r: r.url.endswith("/feed") and r.ok) as response:
+        retry_button.click()
+    refreshed = response.value.json()
+    next_entry = refreshed["items"][0]["entry_id"]
+    expect(page.locator("#next-title")).to_have_attribute("data-entry-id", next_entry)
+    expect(next_button).to_be_enabled()
+    assert current_entry(page) == original_entry
+    next_button.click()
+    assert current_entry(page) == next_entry
+    expect(page.locator("#stage")).to_have_attribute("data-video-id", "D")
+    rows = wait_rows(page, refreshed["request_id"],
+                     lambda rows: any(row["type"] == "impression" for row in rows))
+    assert {(row["position"], row["type"]) for row in rows} == {(1, "impression")}
+    assert all(row["position"] == 1 for row in stored_events(initial["request_id"]))
+
+
 def test_exposure_visibility_and_watch_interruptions(base_url, page):
     page.add_init_script("""
         let fixtureHidden = true;

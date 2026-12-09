@@ -44,7 +44,7 @@ Linux 缺少浏览器系统依赖时，可用 `uv run --locked playwright instal
 测试连接真实 PostgreSQL，用临时 schema 和临时媒体目录，结束后清理测试 schema。数据库账号需要能创建 schema。浏览器用例涵盖 C 预取零曝光、A 自动定位零主动 seek、回拖与恢复、D 的新列表归因、B 的广告动作和自然播完。故障用例可单独运行：
 
 ```sh
-uv run --locked pytest -q -s tests/test_browser.py -k 'timed_out or late_list'
+uv run --locked pytest -q -s tests/test_browser.py -k 'timed_out or late_list or failed_feed_refresh'
 ```
 
 ## 回放
@@ -71,3 +71,4 @@ uv run --locked python -m video_player replay "$REQUEST_ID"
 - 展示项以原样 `entry_id` 关联保存的列表位置。客户端发送 `event_id`、`entry_id`、`type`、带时区的 `occurred_at`，并按类型提供 `from_ms`、`to_ms` 或 `ad_token`。一次事务写入整批。已保存的事件 ID 内容冲突返回 409，每个展示项只保存一次有效曝光。
 - 搜索按已知片段文本匹配。首次顺序为 A、C、B、D。搜后根据当次搜索已提交的 A 向后 seek 优先返回未曝光的 D，默认优先返回 C。已曝光视频从后续推荐中移除。广告 B 的令牌绑定会话、展示项、视频和创意。
 - 返回时事件发送窗口为 900 毫秒。超时后先用服务端已确认状态取推荐，浏览器保留原 ID 并自动重试。待发队列保存在同会话的当前浏览器标签页中，刷新页面可恢复。
+- 搜后刷新推荐失败时，播放器保留恢复后的视频与播放状态，并显示重试入口。新的待播列表成功加载后，切换和预取才恢复。

@@ -26,7 +26,7 @@ let generation = 0;
 let scene = "feed";
 let queue = [];
 let index = 0;
-let queuePending = false;
+let queueState = "loading";
 let prefetched = null;
 let saved = null;
 let searchRequest = null;
@@ -62,7 +62,7 @@ function cancelPrefetch() {
 async function prefetchNext() {
   cancelPrefetch();
   const next = queue[index + 1];
-  if (!next || queuePending || scene !== "feed") return;
+  if (!next || queueState !== "ready" || scene !== "feed") return;
 
   const version = generation;
   const task = prefetched = {entry: next.entry_id, controller: new AbortController()};
@@ -104,18 +104,21 @@ function showScene(next) {
 }
 
 function renderQueue() {
-  const next = queue[index + 1];
-  previousButton.disabled = queuePending || index === 0;
-  nextButton.disabled = queuePending || !next;
-  nextTitle.textContent = queuePending ? "正在更新…" : (next?.title ?? "暂无待播视频");
-  nextTitle.dataset.entryId = queuePending ? "" : (next?.entry_id ?? "");
+  const ready = queueState === "ready";
+  const next = ready ? queue[index + 1] : null;
+  previousButton.disabled = !ready || index === 0;
+  nextButton.disabled = !next;
+  const empty = queueState === "loading" ? "正在更新…" : "推荐队列待更新";
+  nextTitle.textContent = ready ? (next?.title ?? "暂无待播视频") : empty;
+  nextTitle.dataset.entryId = next?.entry_id ?? "";
 }
 
 async function loadFeed({restore = null, source = null, settle = false} = {}) {
   const version = showScene("feed");
   feedSource = source;
   refresh.hidden = true;
-  queuePending = true;
+  queue = queue.slice(0, index + 1);
+  queueState = "loading";
   renderQueue();
   status("");
   if (restore) showItem(restore.entry, restore.ms, restore.autoplay);
@@ -128,24 +131,23 @@ async function loadFeed({restore = null, source = null, settle = false} = {}) {
     if (version !== generation) return;
     const current = playback.entry;
     if (current) {
-      queue = queue.slice(0, index + 1).concat(
-        response.items.filter(item => item.video_id !== current.video_id),
-      );
+      queue = queue.concat(response.items.filter(item => item.video_id !== current.video_id));
     } else {
       queue = response.items;
       index = 0;
       showItem(queue[0]);
     }
+    queueState = "ready";
     if (!confirmed) status("推荐已按服务端确认的事件更新。");
   } catch {
     if (version !== generation) return;
+    queueState = "unavailable";
     status("未能获取推荐，请重试。");
     refresh.hidden = false;
     if (!playback.entry) showItem(null);
   }
-  queuePending = false;
   renderQueue();
-  void prefetchNext();
+  if (queueState === "ready") void prefetchNext();
 }
 
 function renderResults(items) {
@@ -202,7 +204,7 @@ el("back").addEventListener("click", () => {
 });
 
 function move(delta) {
-  if (scene !== "feed" || queuePending || !queue[index + delta]) return;
+  if (scene !== "feed" || queueState !== "ready" || !queue[index + delta]) return;
   index += delta;
   status("");
   showItem(queue[index]);
