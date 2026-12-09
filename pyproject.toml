@@ -1,7 +1,7 @@
 [project]
-name = "video_player"
+name = "short_video_platform"
 version = "0.1.0"
-description = "Short video playback and event tracking"
+description = "Short video playback, search, recommendations, and ads"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115,<1",

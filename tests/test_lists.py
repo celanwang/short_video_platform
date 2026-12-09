@@ -3,8 +3,8 @@ from threading import Barrier
 
 import httpx
 
-from video_player.db import connect
-from video_player.identity import COOKIE
+from short_video_platform.db import connect
+from short_video_platform.identity import COOKIE
 
 QUERY = "雨天怎么搭外帐"
 

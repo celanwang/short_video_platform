@@ -4,9 +4,10 @@ from threading import Event
 
 from test_events import event, send
 from test_lists import QUERY, post_list
-from video_player import events, lists
-from video_player.db import connect
-from video_player.replay import replay
+from short_video_platform import lists
+from short_video_platform.player import events
+from short_video_platform.db import connect
+from short_video_platform.replay import replay
 
 
 def test_replay_uses_the_feedback_visible_during_recommendation(client, monkeypatch):

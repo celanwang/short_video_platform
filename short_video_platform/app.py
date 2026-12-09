@@ -6,16 +6,16 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from .catalog import media_dir
-from .events import router as events
 from .identity import session_id, sign
 from .lists import router as lists
+from .player.events import router as events
 from .settings import EXPOSURE_POLICY
 
 
-WEB = Path(__file__).with_name("web")
+WEB = Path(__file__).parent / "player" / "web"
 PAGE = (WEB / "index.html").read_text(encoding="utf-8")
 
-app = FastAPI(title="video_player", description="Short video playback and event tracking")
+app = FastAPI(title="short_video_platform", description="Short video playback, search, recommendations, and ads")
 app.include_router(lists)
 app.include_router(events)
 app.mount("/media", StaticFiles(directory=media_dir(), check_dir=False), name="media")

@@ -109,7 +109,7 @@ def wait_rows(page, request_id, condition):
 
 def replay_cli(request_id):
     run = subprocess.run(
-        [sys.executable, "-m", "video_player", "replay", request_id],
+        [sys.executable, "-m", "short_video_platform", "replay", request_id],
         check=True, capture_output=True, text=True,
     )
     return json.loads(run.stdout)

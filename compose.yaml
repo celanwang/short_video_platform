@@ -1,3 +1,6 @@
+# Preserve the existing local PostgreSQL volume across repository renames.
+name: video_player
+
 services:
   db:
     image: ${POSTGRES_IMAGE:-postgres:17-alpine}

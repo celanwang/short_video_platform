@@ -4,8 +4,8 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from video_player.db import connect
-from video_player.identity import COOKIE
+from short_video_platform.db import connect
+from short_video_platform.identity import COOKIE
 from test_lists import QUERY, post_list
 
 

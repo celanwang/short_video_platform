@@ -2,9 +2,9 @@ import subprocess
 
 from imageio_ffmpeg import get_ffmpeg_exe
 
-from video_player.__main__ import initialize
-from video_player.catalog import media_dir
-from video_player.db import connect
+from short_video_platform.__main__ import initialize
+from short_video_platform.catalog import media_dir
+from short_video_platform.db import connect
 
 
 def test_seed_can_be_repeated_and_media_supports_ranges(client):

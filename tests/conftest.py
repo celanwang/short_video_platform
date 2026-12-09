@@ -10,8 +10,8 @@ import uvicorn
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from video_player.__main__ import initialize
-from video_player.db import connect
+from short_video_platform.__main__ import initialize
+from short_video_platform.db import connect
 
 
 @pytest.fixture(scope="session")
@@ -40,7 +40,7 @@ def base_url(isolated_database, tmp_path_factory):
         initialize()
         listener.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{listener.getsockname()[1]}"
-        server = uvicorn.Server(uvicorn.Config("video_player.app:app", log_level="warning"))
+        server = uvicorn.Server(uvicorn.Config("short_video_platform.app:app", log_level="warning"))
         thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         thread.start()
         try:

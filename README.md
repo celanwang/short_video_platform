@@ -1,8 +1,15 @@
-# video_player
+# short_video_platform
 
-Short video playback and event tracking.
+Short video playback, search, recommendations, and ads.
 
-在单机上运行的短视频播放器。浏览器用 HTML5 video 播放本地 MP4，FastAPI 提供列表和事件接口，PostgreSQL 保存视频、列表快照和播放事件。搜索、推荐、广告由可替换的本地规则提供。[播放器设计](https://q0kyes8lnt5.feishu.cn/wiki/Ms3Qw6zqbiWigCk8aYqcNntdnXA)
+单机短视频平台，当前提供可播放的搜索结果和推荐流。浏览器用 HTML5 video 播放本地 MP4，FastAPI 提供列表和事件接口，PostgreSQL 保存视频、列表快照和播放事件。搜索、推荐、广告由可替换的本地规则提供。[播放器设计](https://q0kyes8lnt5.feishu.cn/wiki/Ms3Qw6zqbiWigCk8aYqcNntdnXA)
+
+## 项目目录
+
+- `short_video_platform/player/` 包含浏览器播放器、待发事件队列及事件写入接口。
+- `short_video_platform/lists.py` 编排搜索与推荐列表，`decisions.py` 提供当前的本地候选规则。
+- `catalog.py`、`db.py`、`schema.sql` 和 `replay.py` 管理素材、存储与请求回放，位于平台包根目录。
+- `tests/` 覆盖接口、数据库和真实浏览器交互。
 
 ## 从干净环境启动
 
@@ -11,13 +18,15 @@ Short video playback and event tracking.
 ```sh
 uv sync --locked
 docker compose up -d --wait db
-uv run --locked python -m video_player init
-uv run --locked uvicorn video_player.app:app --host 127.0.0.1 --port 8000
+uv run --locked python -m short_video_platform init
+uv run --locked uvicorn short_video_platform.app:app --host 127.0.0.1 --port 8000
 ```
 
 打开 [播放器](http://127.0.0.1:8000/)。`init` 初始化三张业务表、写入种子数据，并用依赖内的 FFmpeg 生成四条可拖动的无声 MP4。媒体保存在 `var/media-v1/`。同一目录重复运行会复用已经生成的文件。服务端签名密钥默认也保存在 `var/`。
 
 Docker Hub 无法连接时，可以在启动数据库前运行 `export POSTGRES_IMAGE=mirror.gcr.io/library/postgres:17-alpine`。默认数据库地址是 `postgresql://player:player@127.0.0.1:55432/video_player`。已有本地 PostgreSQL 实例时，可跳过 Compose 并在初始化、启动、测试和回放前设置 `DATABASE_URL`。如果调整 Compose 的 `POSTGRES_PORT`，请同步更新连接地址。
+
+从旧目录迁移时，连同 `var/` 保留媒体和签名密钥，在新目录运行 `uv sync --locked` 重建虚拟环境。Compose 继续使用项目名 `video_player`，默认沿用 `video_player_postgres_data` 数据卷；原有 `DATABASE_URL`、`PLAYER_DATA_DIR` 和 `PLAYER_SECRET` 配置仍然有效。
 
 停止服务使用 Ctrl-C，停止数据库使用 `docker compose stop db`。数据库使用持久卷，重复启动可继续查询之前的列表。
 
@@ -54,7 +63,7 @@ uv run --locked pytest -q -s tests/test_browser.py -k 'timed_out or late_list or
 
 ```sh
 REQUEST_ID='替换为响应中的 request_id'
-uv run --locked python -m video_player replay "$REQUEST_ID"
+uv run --locked python -m short_video_platform replay "$REQUEST_ID"
 ```
 
 输出为 JSON，`items` 按当时返回的顺序列出展示项、起播点和广告身份。采用回看的决策记录 `decision.rule = "tutorial_rewatch"` 与实际采用的 `rewatch_event_id`，默认决策记录 `search_return_default`。

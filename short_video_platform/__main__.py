@@ -18,7 +18,7 @@ def initialize():
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="python -m video_player")
+    parser = argparse.ArgumentParser(prog="python -m short_video_platform")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="generate local media and initialize PostgreSQL")
     replay_command = commands.add_parser("replay", help="inspect a saved list decision")
