@@ -4,11 +4,13 @@ import os
 from threading import Thread
 from time import perf_counter, sleep
 
+from psycopg.types.json import Jsonb
 import pytest
 
 from short_video_platform.db import connect
 from short_video_platform.replay import replay
 from short_video_platform.search.context import grounded_rewrite
+from short_video_platform.search.index import index_catalog
 from short_video_platform.search.query import prepare
 from test_events import event, send
 from test_lists import post_list
@@ -61,6 +63,66 @@ def test_context_uses_only_committed_watches_and_freezes_snapshot(client):
     assert plan["context"]["watch"]["event_id"] == pending["event_id"]
     assert [row["event_id"] for row in plan["context"]["visible_watches"]] == [pending["event_id"]]
     assert replay(unconfirmed["request_id"])["decision"]["query_plan"] == old
+
+
+def test_source_uses_distinct_evidence_from_the_same_generic_title(client, monkeypatch):
+    monkeypatch.setenv("SEARCH_CONTEXT", "source")
+    video_id = "workshop"
+    segments = [
+        {"id": "brake", "start_ms": 1000, "end_ms": 8000,
+         "text": "锁紧刹车拉索", "action": "把刹车拉索卡进线束"},
+        {"id": "battery", "start_ms": 32_000, "end_ms": 40_000,
+         "text": "扣住电池仓", "action": "用夹扣固定电池仓盖"},
+    ]
+    with connect() as conn:
+        conn.execute("""
+            INSERT INTO videos (id, title, media_key, duration_ms, segments)
+            VALUES (%s, '周末工坊记录', 'workshop.mp4', 45000, %s)
+            """, (video_id, Jsonb(segments)))
+    try:
+        with connect() as conn:
+            index_catalog(conn)
+        source = (
+            post_list(client, "search", "workshop-source", {"query": "周末工坊记录"})
+            .raise_for_status().json()["items"][0]
+        )
+        assert source["video_id"] == video_id and source["start_ms"] == 0
+        without_watch = search(client, "workshop-unconfirmed", AMBIGUOUS, source)
+        assert not without_watch["items"]
+
+        request_ids = []
+        for segment in segments:
+            viewed = event(source, "watch", from_ms=segment["start_ms"], to_ms=segment["end_ms"],
+                           occurred_at=datetime.now(UTC).isoformat())
+            assert send(client, viewed).status_code == 204
+            result = search(client, segment["id"], AMBIGUOUS, source)
+            assert [(item["video_id"], item["start_ms"]) for item in result["items"]][:1] == [
+                (video_id, segment["start_ms"]),
+            ]
+            request_ids.append(result["request_id"])
+            saved = replay(result["request_id"])
+            plan = saved["decision"]["query_plan"]
+            assert plan["original"] == AMBIGUOUS
+            assert segment["text"] in plan["retrieval"]
+            assert segment["action"] in plan["verification"]
+            assert plan["context"]["watch"]["event_id"] == viewed["event_id"]
+            assert plan["context"]["evidence"]["segment_id"] == segment["id"]
+            picked = saved["items"][0]["evidence"]
+            assert picked["segment_id"] == segment["id"] and picked["context_term_overlap"]
+
+        assert replay(request_ids[0])["items"][0]["start_ms"] == segments[0]["start_ms"]
+        standalone = search(client, "workshop-standalone", EXPLICIT, source)
+        assert [(item["video_id"], item["start_ms"]) for item in standalone["items"]][:1] == [
+            ("D", 4000),
+        ]
+        switched = search(client, "workshop-switch", SWITCH_TOPIC, source)
+        assert switched["items"] == []
+        assert replay(switched["request_id"])["decision"]["query_plan"]["context"]["status"] == "standalone_query"
+    finally:
+        with connect() as conn:
+            conn.execute("DELETE FROM videos WHERE id = %s", (video_id,))
+        with connect() as conn:
+            index_catalog(conn)
 
 
 def test_context_comparison_with_stub_and_timeout(client, monkeypatch):

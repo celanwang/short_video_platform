@@ -110,7 +110,8 @@ def extend_plan(conn, plan, source):
     if context["status"] != "used":
         return replace(plan, context=context)
 
-    verification = f"{plan.retrieval} {context['title']}"
+    evidence = context["evidence"]
+    verification = " ".join(filter(None, (plan.retrieval, evidence["transcript"], evidence["action"])))
     plan = replace(plan, retrieval=verification, verification=verification, context=context)
     if mode == "source":
         return plan

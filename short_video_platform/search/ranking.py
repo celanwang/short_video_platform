@@ -26,6 +26,8 @@ def match_candidates(plan, hits, strategy):
     # BGE's normalized similarities cluster high. An explicit threshold still
     # allows semantic-only candidates to compete without admitting all neighbors.
     query_terms = set(terms(plan.verification or plan.retrieval)) - _STOP
+    watched = (plan.context or {}).get("evidence")
+    watched_terms = set(terms(f"{watched['transcript']} {watched['action']}")) - _STOP if watched else set()
     matches = []
     for hit in hits:
         segment = "segment_id" in hit
@@ -33,7 +35,11 @@ def match_candidates(plan, hits, strategy):
         if not segment:
             fields = {"title": hit["title"], "description": hit.get("description", "")}
         evidence = " ".join(value for value in fields.values() if value)
-        overlap = query_terms.intersection(terms(evidence))
+        evidence_terms = set(terms(evidence))
+        overlap = query_terms & evidence_terms
+        watched_overlap = watched_terms & evidence_terms
+        if watched_terms and not watched_overlap:
+            continue
         channels = hit["channels"]
         similarity = channels.get("vector", {}).get("score", 0)
         semantic = similarity >= 0.73
@@ -58,6 +64,7 @@ def match_candidates(plan, hits, strategy):
             "rank_features": hit.get("matchfeatures", {}),
             "channels": channels,
             "fusion_score": hit["fusion_score"] if strategy == "hybrid" else None,
+            **({"context_term_overlap": sorted(watched_overlap)} if watched else {}),
         }, score))
     return sorted(matches, key=lambda match: (-match.score, match.hit["search_id"]))
 
