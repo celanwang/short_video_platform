@@ -160,6 +160,14 @@ uv run --locked python -m short_video_platform replay "$REQUEST_ID"
 
 `decision.feedback` 冻结同一条 PostgreSQL 查询实际看到的事件。已发生但查询时仍不可见的事件可在 `late_feedback_events` 中诊断，历史顺序保持原样。旧决策仍使用原有的 `late_rewatch_events` 字段。回放直接读取快照。
 
+### 会话推荐评测
+
+```sh
+uv run --locked pytest -q -s tests/test_recommendation_replay.py
+```
+
+评测在独立 Vespa 命名空间写入营绳、收纳箱和价格素材，用同一组观看证据生成三种会话，并对固定候选比较基础、只看原词、只看观看和联合排序。输出逐案的观看覆盖、重看毫秒数、分数贡献，以及自然队列的 Hit@3、首条命中和本轮 `/feed` P95。搜索改写使用可重复的替身，生成推荐和回放时读取保存的改写。输出中的请求 ID 属于本次测试的临时 schema。
+
 ## 接口与本地规则
 
 | 接口 | 请求 |

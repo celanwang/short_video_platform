@@ -496,7 +496,10 @@ def test_search_plays_action_and_whole_tutorial_and_displays_no_answer(base_url,
 
 
 def test_followup_uses_confirmed_watch_from_current_search_result(base_url, page):
-    initial_feed(page, base_url)
+    initial = initial_feed(page, base_url)
+    wait_position(page, 0.3, 2)
+    page.get_by_role("button", name="暂停").click()
+    restore_position = page.locator("video").evaluate("(v) => v.currentTime")
     first = open_search(page, "地钉怎么固定帐篷")
     stake = first["items"][0]
     assert stake["video_id"] == "D"
@@ -509,6 +512,15 @@ def test_followup_uses_confirmed_watch_from_current_search_result(base_url, page
     adopted = saved["decision"]["query_plan"]["context"]["watch"]["event_id"]
     assert any(row["id"] == adopted and row["type"] == "watch"
                for row in stored_events(first["request_id"]))
+
+    refreshed = return_to_feed(page, followup)
+    assert current_entry(page) == initial["items"][0]["entry_id"]
+    wait_position(page, restore_position - 0.08, restore_position + 0.08)
+    assert all(item["video_id"] != "A" for item in refreshed["items"])
+    decision = replay(refreshed["request_id"])["decision"]
+    assert decision["source"]["current_video_id"] == "A"
+    assert adopted in decision["feedback"]["referenced_visible_watch_event_ids"]
+    expect(page.locator("#next-title")).to_have_attribute("data-entry-id", refreshed["items"][0]["entry_id"])
 
 
 @pytest.fixture
