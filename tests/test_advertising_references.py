@@ -1,7 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from uuid import uuid4
 
-from playwright.sync_api import expect
+from playwright.sync_api import expect, sync_playwright
 from psycopg.types.json import Jsonb
 import pytest
 
@@ -14,7 +16,7 @@ from short_video_platform.search.vespa_client import Vespa
 from test_ad_ledger import click
 from test_advertising import fetch
 from test_browser import (
-    browser, drag_to, initial_feed, open_search, page, return_to_feed, wait_position, wait_rows,
+    drag_to, initial_feed, open_search, return_to_feed, wait_position, wait_rows,
 )
 from test_events import event, send
 from test_lists import post_list
@@ -54,53 +56,67 @@ def reference_material(shared_base_url):
                 vespa.remove_inactive(namespace, None)
 
 
-def test_chromium_watched_ambiguous_clip_does_not_serve_or_reserve_ad(reference_material, base_url, page):
-    initial = initial_feed(page, base_url)
-    origin = initial["items"][0]
-    watchable = open_search(page, f"{OWN_NAME}，不要带货")
-    [entry] = [item for item in watchable["items"] if item["video_id"] == "B"]
-    assert "ad" not in entry
-    pos = int(entry["entry_id"].split(":")[1])
-    page.locator("#results li").nth(pos - 1).get_by_role("button").click()
-    expect(page.locator("#stage")).to_have_attribute("data-entry-id", entry["entry_id"])
-    page.get_by_role("button", name="暂停").click()
-    drag_to(page, 1)
-    wait_position(page, 0.8, 1.2)
-    page.get_by_role("button", name="播放").click()
-    wait_position(page, 5, 5.5)
-    page.get_by_role("button", name="暂停").click()
-    rows = wait_rows(page, watchable["request_id"], lambda rows: any(
-        row["position"] == pos and row["type"] == "watch" and 800 <= row["from_ms"] <= 1300
-        and 4900 <= row["to_ms"] <= 5800 for row in rows
-    ))
-    watch = next(row for row in rows if row["type"] == "watch" and row["to_ms"] >= 4900)
+def test_chromium_watched_ambiguous_clip_does_not_serve_or_reserve_ad(reference_material, base_url):
+    # Keep this probe's synchronous Playwright loop off the shared browser fixture's thread.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(probe_ambiguous_reference, base_url).result()
 
-    reply = open_search(page, REFERENCE)
-    trace = replay(reply["request_id"])
-    plan = trace["decision"]["query_plan"]
-    assert plan["context"]["watch"]["event_id"] == watch["id"]
-    assert plan["context"]["evidence"]["segment_id"] == "two-products"
-    assert plan["price_subject"] is None
-    assert trace["decision"]["natural_order"] == []
-    print("AD_REFERENCE_CHROMIUM " + json.dumps({
-        "search_request": reply["request_id"], "watch_event": watch["id"],
-        "range_ms": [watch["from_ms"], watch["to_ms"]], "natural_subject": plan["price_subject"],
-        "ads": [item["video_id"] for item in reply["items"] if item.get("ad")],
-        "ledger_states": [row["state"] for row in trace["ledger"]],
-    }))
-    assert reply["items"] == []
-    assert trace["ledger"] == []
-    ads = trace["decision"]["advertising"]
-    assert ads["price_intent"]["subject"] is None
-    assert ads["price_intent"]["watch_event_id"] == watch["id"]
-    [candidate] = ads["candidates"]
-    assert candidate["watched_video_bound"] and candidate["filter"] == "price_subject_unresolved"
-    feed = return_to_feed(page, reply)
-    expect(page.locator("#stage")).to_have_attribute("data-entry-id", origin["entry_id"])
-    assert feed["items"] and all("ad" not in item for item in feed["items"])
-    returned = replay(feed["request_id"])
-    assert returned["ledger"] == []
-    assert returned["decision"]["advertising"]["price_intent"] == ads["price_intent"]
+
+def probe_ambiguous_reference(base_url):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=os.environ.get("PLAYWRIGHT_CHANNEL"))
+        page = browser.new_page(viewport={"width": 1180, "height": 860})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(error))
+        initial = initial_feed(page, base_url)
+        origin = initial["items"][0]
+        watchable = open_search(page, f"{OWN_NAME}，不要带货")
+        [entry] = [item for item in watchable["items"] if item["video_id"] == "B"]
+        assert "ad" not in entry
+        pos = int(entry["entry_id"].split(":")[1])
+        page.locator("#results li").nth(pos - 1).get_by_role("button").click()
+        expect(page.locator("#stage")).to_have_attribute("data-entry-id", entry["entry_id"])
+        page.get_by_role("button", name="暂停").click()
+        drag_to(page, 1)
+        wait_position(page, 0.8, 1.2)
+        page.get_by_role("button", name="播放").click()
+        wait_position(page, 5, 5.5)
+        page.get_by_role("button", name="暂停").click()
+        rows = wait_rows(page, watchable["request_id"], lambda rows: any(
+            row["position"] == pos and row["type"] == "watch" and 800 <= row["from_ms"] <= 1300
+            and 4900 <= row["to_ms"] <= 5800 for row in rows
+        ))
+        watch = next(row for row in rows if row["type"] == "watch" and row["to_ms"] >= 4900)
+
+        reply = open_search(page, REFERENCE)
+        trace = replay(reply["request_id"])
+        plan = trace["decision"]["query_plan"]
+        assert plan["context"]["watch"]["event_id"] == watch["id"]
+        assert plan["context"]["evidence"]["segment_id"] == "two-products"
+        assert plan["price_subject"] is None
+        assert trace["decision"]["natural_order"] == []
+        print("AD_REFERENCE_CHROMIUM " + json.dumps({
+            "search_request": reply["request_id"], "watch_event": watch["id"],
+            "range_ms": [watch["from_ms"], watch["to_ms"]], "natural_subject": plan["price_subject"],
+            "ads": [item["video_id"] for item in reply["items"] if item.get("ad")],
+            "ledger_states": [row["state"] for row in trace["ledger"]],
+        }))
+        assert reply["items"] == []
+        assert trace["ledger"] == []
+        ads = trace["decision"]["advertising"]
+        assert ads["price_intent"]["subject"] is None
+        assert ads["price_intent"]["watch_event_id"] == watch["id"]
+        [candidate] = ads["candidates"]
+        assert candidate["watched_video_bound"] and candidate["filter"] == "price_subject_unresolved"
+        feed = return_to_feed(page, reply)
+        expect(page.locator("#stage")).to_have_attribute("data-entry-id", origin["entry_id"])
+        assert feed["items"] and all("ad" not in item for item in feed["items"])
+        returned = replay(feed["request_id"])
+        assert returned["ledger"] == []
+        assert returned["decision"]["advertising"]["price_intent"] == ads["price_intent"]
+
+        browser.close()
+        assert not errors, errors
 
 
 def watchable_entry(client, video="B", title=OWN_NAME):
