@@ -10,6 +10,7 @@ from .advertising import recall_campaigns
 from .db import connect
 from .decisions import advertisement
 from .identity import session_id
+from .mixing import compare_pages, mixing_inputs, selected_candidates
 from .recommendation import recommend
 from .search.context import extend_plan
 from .search.query import prepare
@@ -188,15 +189,19 @@ def get_list(session, scene, key, *, query=None, source_entry=None, source_reque
         )
         decision["natural_order"] = [choice.video_id for choice in choices]
         decision["advertising"] = recall
-        if paid:
-            ad = paid[0]
-            videos = {**videos, ad.video_id: paid_videos[ad.video_id]}
-            natural = [choice for choice in choices if choice.video_id != ad.video_id]
-            position = 1 if scene == "feed" and natural else 0
-            choices = [*natural[:position], ad, *natural[position:]]
+        mix = compare_pages(mixing_inputs(scene, choices, paid, decision))
+        decision["mixing"] = mix
+        mix["natural_snapshot"] = [
+            {key: value for key, value in make_item(session, request_id, position,
+                                                    videos[choice.video_id], choice).items()
+             if key != "entry_id"}
+            for position, choice in enumerate(choices[:mix["inputs"]["page_size"]], 1)
+        ]
+        selected = selected_candidates(mix["selected"], choices, paid)
         items = [
-            make_item(session, request_id, position, videos[candidate.video_id], candidate)
-            for position, candidate in enumerate(choices, 1)
+            make_item(session, request_id, position,
+                      (paid_videos if candidate.campaign else videos)[candidate.video_id], candidate)
+            for position, candidate in enumerate(selected, 1)
         ]
         decision["exposure_version"] = EXPOSURE_POLICY["version"]
         conn.execute(
