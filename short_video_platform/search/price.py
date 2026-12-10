@@ -106,8 +106,24 @@ def _question_prefix(query):
     return None
 
 
+def _joint_subject(query):
+    text = _normalize(query)
+    if not PRICE_QUESTION.search(text):
+        return None
+    # Specifications shares the trusted-name and clause rules above. Import
+    # its question parser here after both modules have initialized.
+    from .specifications import SPECIFICATION_QUESTIONS, specification_subject_from_query
+
+    if any(pattern.search(text) for pattern in SPECIFICATION_QUESTIONS.values()):
+        return specification_subject_from_query(text)
+    return None
+
+
 def price_subject_from_query(query):
     """Return the explicit product, keeping color, model, size and other qualifiers."""
+    joint = _joint_subject(query)
+    if joint is not None:
+        return joint[0]
     prefix = _question_prefix(query)
     if prefix is None or _REFERENCE.fullmatch(prefix):
         return None
@@ -117,6 +133,9 @@ def price_subject_from_query(query):
 
 def is_price_reference(query):
     """True for a missing/pronominal subject eligible for caller-owned context."""
+    joint = _joint_subject(query)
+    if joint is not None:
+        return joint[1]
     prefix = _question_prefix(query)
     return prefix is not None and bool(_REFERENCE.fullmatch(prefix))
 

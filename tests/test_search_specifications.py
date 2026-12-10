@@ -7,6 +7,7 @@ import pytest
 from short_video_platform.db import connect
 from short_video_platform.replay import replay
 from short_video_platform.search.index import index_catalog
+from short_video_platform.search.price import is_price_reference, price_subject_from_query
 from short_video_platform.search.query import prepare, supports_facts
 from short_video_platform.search.vespa_client import Vespa
 from test_events import event, send
@@ -95,6 +96,7 @@ def test_real_search_does_not_attribute_a_neighbors_specification(client, specif
     ("蓝帐篷多少钱，能抗几级风", "蓝帐篷售价199元，红帐篷可抗8级风", False),
     ("蓝帐篷多少钱，能抗几级风", "蓝帐篷售价199元，可抗8级风", True),
     ("蓝帐篷能抗几级风，多少钱", "蓝帐篷售价199元，可抗8级风", True),
+    ("蓝帐篷能抗几级风，能住几人", "蓝帐篷可抗8级风，红帐篷可住4人", False),
     ("蓝帐篷多少钱，红帐篷能抗几级风", "蓝帐篷售价199元，红帐篷可抗8级风", False),
     ("蓝帐篷多少钱，能抗几级风，能住几人", "蓝帐篷售价199元，可抗8级风，额定可住4人", True),
     ("蓝帐篷多少钱，能住几人", "蓝帐篷售价199元，蓝帐篷可住4人，不能住4人", False),
@@ -174,6 +176,7 @@ def test_real_spec_reference_needs_an_unambiguous_confirmed_subject(client, spec
     ("红帐篷能住几人", "D", True),
     ("树脊帐篷多少钱，能抗几级风", "spec-neighbor", False),
     ("野岭帐篷多少钱，能抗几级风，还能住几人", "spec-combined", True),
+    ("野岭帐篷能抗几级风，多少钱", "spec-combined", True),
 ])
 def test_real_feed_original_fact_score_uses_the_same_gate(client, specifications, query, video_id, expected):
     result, _ = search(client, query)
@@ -182,3 +185,14 @@ def test_real_feed_original_fact_score_uses_the_same_gate(client, specifications
     score = decision["candidates"][video_id]
     assert (score["scores"]["original"] > 0) == expected
     assert (score["original_evidence"] is not None) == expected
+
+
+def test_joint_question_price_helpers_keep_the_explicit_owner():
+    query = "野岭帐篷能抗几级风，多少钱"
+    assert price_subject_from_query(query) == "野岭帐篷"
+    assert not is_price_reference(query)
+    assert is_price_reference("刚才那款能抗几级风，多少钱")
+
+    ambiguous = "野岭帐篷能抗几级风，海边帐篷多少钱"
+    assert price_subject_from_query(ambiguous) is None
+    assert not is_price_reference(ambiguous)
