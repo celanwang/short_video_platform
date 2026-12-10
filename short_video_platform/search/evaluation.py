@@ -52,6 +52,14 @@ def candidate_satisfies(hit, answer):
     return 2 * intersection >= union
 
 
+def candidate_summary(hit):
+    return {
+        "id": hit["search_id"], "video_id": hit["video_id"], "version": hit["content_version"],
+        "interval_ms": [hit.get("start_ms", 0), hit.get("end_ms", hit["duration_ms"])],
+        "channels": hit["channels"],
+    }
+
+
 def measure(rows):
     from math import ceil
 
@@ -63,6 +71,7 @@ def measure(rows):
         "answerable": len(answerable),
         "unanswerable": len(unanswered),
         "answer_in_candidates": sum(row["candidate_found"] for row in answerable),
+        "answer_passed_filter": sum(row["answer_passed_filter"] for row in answerable),
         "directly_playable_first": sum(row["first_playable"] for row in answerable),
         "first_video_right_start_wrong": sum(row["first_video_only"] for row in answerable),
         "false_returns": sum(row["first"] is not None for row in unanswered),
@@ -79,7 +88,7 @@ def run_evaluation(conn, modes, *, limit, repeats, reranking=False, split=None):
     from .recall import retrieve
 
     examples = [example for example in load_examples() if split is None or example.split == split]
-    report = {"budget": limit, "repeats": repeats, "strategies": {}}
+    report = {"budget": limit, "repeats": repeats, "index": None, "strategies": {}}
     for mode in modes:
         rows = {example.id: {} for example in examples}
         for _ in range(repeats):
@@ -89,6 +98,7 @@ def run_evaluation(conn, modes, *, limit, repeats, reranking=False, split=None):
                 recalled = retrieve(conn, plan, limit=limit, mode=mode)
                 if recalled.degradations:
                     raise RuntimeError(f"{mode} evaluation degraded: {recalled.degradations}")
+                report["index"] = recalled.index
                 matches = match_candidates(plan, recalled.hits, recalled.actual)
                 baseline_ms = (perf_counter() - started) * 1000
                 for use_reranker in (False, True) if reranking else (False,):
@@ -109,10 +119,13 @@ def run_evaluation(conn, modes, *, limit, repeats, reranking=False, split=None):
                         "answerable": bool(example.answers),
                         "candidate_found": any(candidate_satisfies(hit, answer)
                                                for hit in recalled.hits for answer in example.answers),
+                        "answer_passed_filter": any(candidate_satisfies(match.hit, answer)
+                                                    for match in matches for answer in example.answers),
                         "first_playable": playable, "first_video_only": bool(matching_first) and not playable,
                         "first": first_summary,
-                        "candidates": [{"id": hit["search_id"], "channels": hit["channels"]}
-                                       for hit in recalled.hits],
+                        "answers": [answer.model_dump(mode="json") for answer in example.answers],
+                        "candidates": [candidate_summary(hit) for hit in recalled.hits],
+                        "admitted": [match.hit["search_id"] for match in matches],
                         "latencies_ms": [],
                     })
                     row["latencies_ms"].append(round(elapsed, 3))

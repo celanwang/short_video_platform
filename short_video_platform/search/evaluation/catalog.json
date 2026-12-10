@@ -6,5 +6,65 @@
     "media_key": "evaluation-E.mp4",
     "duration_ms": 12000,
     "segments": []
+  },
+  {
+    "id": "F",
+    "title": "地钉与拉绳搭拆记录",
+    "description": "同一地钉的敲入、挂绳和收绳",
+    "media_key": "evaluation-F.mp4",
+    "duration_ms": 45000,
+    "segments": [
+      {
+        "id": "drive",
+        "start_ms": 3000,
+        "end_ms": 12500,
+        "text": "拉绳在一旁，先把地钉敲进泥地",
+        "action": "斜向敲入地钉，留出钩槽和钉帽"
+      },
+      {
+        "id": "hook",
+        "start_ms": 18000,
+        "end_ms": 28000,
+        "text": "把拉绳套进地钉的钩槽，再收紧绳圈",
+        "action": "用绳圈扣住地钉钩槽并拉紧，以免拉绳从钩槽滑脱"
+      },
+      {
+        "id": "release",
+        "start_ms": 33000,
+        "end_ms": 42000,
+        "text": "解开地钉的拉绳并向上取下",
+        "action": "放松绳圈并抽出拉绳，随后收起地钉"
+      }
+    ]
+  },
+  {
+    "id": "G",
+    "title": "水壶密封圈维护",
+    "description": "清洁、安装及取出同一个密封圈",
+    "media_key": "evaluation-G.mp4",
+    "duration_ms": 41000,
+    "segments": [
+      {
+        "id": "clean",
+        "start_ms": 4000,
+        "end_ms": 12000,
+        "text": "水壶密封圈还在桌上，先擦净壶口",
+        "action": "擦净壶口，防止沙粒摩擦瓶口"
+      },
+      {
+        "id": "seat",
+        "start_ms": 15000,
+        "end_ms": 25000,
+        "text": "把密封圈压进水壶壶盖的凹槽",
+        "action": "将密封圈压平并拧紧壶盖，以防壶盖漏水"
+      },
+      {
+        "id": "dry",
+        "start_ms": 29000,
+        "end_ms": 38500,
+        "text": "拆下密封圈，放在干净的布上晾干",
+        "action": "把密封圈从壶盖取出以便晾干"
+      }
+    ]
   }
 ]

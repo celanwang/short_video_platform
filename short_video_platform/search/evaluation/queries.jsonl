@@ -16,3 +16,11 @@
 {"id":"price-2","group":"retail-price","split":"holdout","query":"营地装备包的售价是多少","answers":[]}
 {"id":"size-1","group":"rated-capacity","split":"holdout","query":"这款帐篷额定可住几人","answers":[]}
 {"id":"size-2","group":"rated-capacity","split":"holdout","query":"帐篷的容纳人数是多少","answers":[]}
+{"id":"hook-direct","group":"stake-hook","split":"holdout","query":"怎么把拉绳套进地钉的钩槽","answers":[{"video_id":"F","answer_ms":[18000,28000],"start_ms":[17000,19000]}]}
+{"id":"hook-purpose","group":"stake-hook","split":"holdout","query":"怎样让拉绳不从钩里滑掉","answers":[{"video_id":"F","answer_ms":[18000,28000],"start_ms":[17000,19000]}]}
+{"id":"hook-purpose-2","group":"stake-hook","split":"holdout","query":"用什么办法才能避免营绳从钉钩脱出","answers":[{"video_id":"F","answer_ms":[18000,28000],"start_ms":[17000,19000]}]}
+{"id":"seal-direct","group":"bottle-seal","split":"holdout","query":"如何把密封圈压进壶盖凹槽","answers":[{"video_id":"G","answer_ms":[15000,25000],"start_ms":[14000,16000]}]}
+{"id":"seal-purpose","group":"bottle-seal","split":"holdout","query":"怎样让壶盖不往外滴水","answers":[{"video_id":"G","answer_ms":[15000,25000],"start_ms":[14000,16000]}]}
+{"id":"seal-purpose-2","group":"bottle-seal","split":"holdout","query":"如何避免瓶盖漏水","answers":[{"video_id":"G","answer_ms":[15000,25000],"start_ms":[14000,16000]}]}
+{"id":"stake-wind","group":"stake-certified-wind","split":"holdout","query":"片里这款地钉的抗风等级是多少","answers":[]}
+{"id":"bottle-price","group":"bottle-retail-price","split":"holdout","query":"这个水壶多少钱","answers":[]}
