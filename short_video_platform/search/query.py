@@ -4,6 +4,8 @@ from math import ceil, floor
 import re
 import unicodedata
 
+from .price import PRICE_QUESTION, match_price, price_subject_from_query
+
 
 _DIGITS = "零一二三四五六七八九"
 _COUNT = r"[0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十百]+"
@@ -21,8 +23,7 @@ _DURATION_COMPONENT = re.compile(
 _FACTS = {
     "wind_rating": (r"抗风等级|防风等级|(?:扛|抗|耐|挡|抵御).{0,5}(?:级风|多大.{0,2}风)|几级风",
                     rf"(?:{_COUNT})\s*级(?:大?风)?"),
-    "price": (r"价格|售价|多少钱|什么价|卖多少|价钱",
-              rf"(?:(?:{_COUNT})\s*(?:元|块钱|人民币)|[¥￥]\s*\d)"),
+    "price": (PRICE_QUESTION, None),
     "capacity": (r"额定.{0,6}几人|能住几人|能睡几人|容纳.{0,2}(?:人数|几人)|住多少人",
                  rf"(?:额定|容纳|可住|可睡).{{0,8}}(?:{_COUNT})\s*(?:人|位)"),
 }
@@ -57,6 +58,8 @@ class QueryPlan:
     verification: str | None = None
     context: dict | None = None
     rewrite: dict | None = None
+    price_subject: str | None = None
+    price_subject_source: str | None = None
 
     def snapshot(self):
         return {
@@ -65,6 +68,8 @@ class QueryPlan:
             "scope": self.scope, "content_type": self.content_type,
             "verification": self.verification or self.retrieval,
             "context": self.context, "rewrite": self.rewrite,
+            **({"price_subject": self.price_subject, "price_subject_source": self.price_subject_source}
+               if "price" in self.facts else {}),
         }
 
 
@@ -99,8 +104,17 @@ def prepare(query):
                              if pattern.search(retrieval)), None)
         retrieval = _WHOLE.sub(" ", retrieval).strip()
     facts = tuple(key for key, (trigger, _) in _FACTS.items() if re.search(trigger, normalized))
-    return QueryPlan(query, retrieval, min(maxima, default=None), facts, scope, content_type)
+    price_query = retrieval.removeprefix("的") if maxima else retrieval
+    subject = price_subject_from_query(price_query) if "price" in facts else None
+    return QueryPlan(query, retrieval, min(maxima, default=None), facts, scope, content_type,
+                     price_subject=subject, price_subject_source="query" if subject else None)
 
 
-def supports_facts(plan, evidence):
-    return all(re.search(_FACTS[key][1], evidence) for key in plan.facts)
+def supports_facts(plan, evidence, *, price_evidence=None):
+    for fact in plan.facts:
+        if fact == "price":
+            if not (price_evidence or match_price(plan.price_subject, evidence)):
+                return False
+        elif not re.search(_FACTS[fact][1], evidence):
+            return False
+    return True

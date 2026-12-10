@@ -5,6 +5,7 @@ from .index import passage
 from .lexical import terms
 from .models import ModelUnavailable, RERANKER, rerank
 from .outcomes import documented_outcome, requested_outcome
+from .price import match_price
 from .query import CONTENT_TYPES, supports_facts
 
 
@@ -33,6 +34,9 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
     query_terms = set(terms(verification_text)) - _STOP
     content_type = CONTENT_TYPES.get(plan.content_type)
     subject_terms = set(terms(content_type.sub(" ", verification_text))) - _STOP if content_type else set()
+    asks_price = "price" in plan.facts
+    if asks_price and not plan.price_subject:
+        return []
     watched = (plan.context or {}).get("evidence")
     watched_terms = set(terms(f"{watched['transcript']} {watched['action']}")) - _STOP if watched else set()
     goal = requested_outcome(plan.original) if verifier != "legacy" and not plan.facts else ""
@@ -55,8 +59,21 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
         evidence_terms = set(terms(evidence))
         overlap = query_terms & evidence_terms
         watched_overlap = watched_terms & evidence_terms
-        if watched_terms and not watched_overlap:
+        if watched_terms and not watched_overlap and not asks_price:
             continue
+        price_evidence = None
+        if asks_price:
+            # A newline is a source boundary. A product label from a title or
+            # action field cannot attach itself to a bare amount in another.
+            # Titles drive recall. Segment annotations and an explicitly
+            # named catalogue description can independently substantiate a quote.
+            sources = fields if segment else {"description": fields["description"]}
+            quote = match_price(plan.price_subject, "\n".join(sources.values()))
+            if quote is None:
+                continue
+            price_evidence = {
+                **quote, "field": next(key for key, value in sources.items() if quote["text"] in value),
+            }
         channels = hit["channels"]
         similarity = channels.get("vector", {}).get("score", 0)
         semantic = similarity >= 0.73
@@ -68,7 +85,9 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
             if logit is None or logit < MODEL_LOGIT_THRESHOLD:
                 continue
             verification = {"method": "pair_logit", "model": RERANKER.version, "logit": logit}
-        if not supports_facts(plan, evidence) or not (overlap or semantic or verification):
+        if not supports_facts(plan, evidence, price_evidence=price_evidence) or not (
+            overlap or semantic or verification or price_evidence
+        ):
             continue
         if plan.scope == "whole":
             if segment or not query_terms:
@@ -97,9 +116,11 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
             "channels": channels,
             "fusion_score": hit["fusion_score"] if strategy == "hybrid" else None,
             **({"verification": verification} if verification else {}),
+            **({"price": price_evidence} if price_evidence else {}),
             **({"context_term_overlap": sorted(watched_overlap)} if watched else {}),
         }, score))
     return sorted(matches, key=lambda match: (
+        asks_price and match.evidence["segment_id"] is None,
         match.evidence.get("verification", {}).get("method") != "action_outcome",
         -match.score, match.hit["search_id"],
     ))

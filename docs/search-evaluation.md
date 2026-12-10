@@ -100,3 +100,24 @@ uv run --locked python -m short_video_platform search-eval \\
 SEARCH_TEST_BAILIAN=1 uv run --locked --env-file .env pytest -q -s \\
   tests/test_search_context.py -k live_bailian
 ```
+
+## 价格归属回归
+
+自然搜索沿用原问题里的完整商品名和款式。指代问法只允许从同一会话已确认观看的片段中判定唯一主体，模型改写不能替换商品身份。每项价格证据须在同一字幕、动作说明或目录简介字段内明确关联商品与金额。标题帮助召回；仅有标题价格、跨字段拼接、单段中的邻物金额、不同款式与相互矛盾的陈述都不足以证实当前报价。回放中的 `items[].evidence.price` 保存整数分、原文、实际名称和来源字段，原请求重试保留原证据与素材版本。
+
+共享接口是 `short_video_platform.search.price.match_price(subject, text, *, aliases=())`。`text` 必须来自调用方独立核实的来源；`aliases` 只能传已确认属于当前商品的别名。接口返回 `subject`、`matched_subject`、`amount_cents`、`text`，或者在无法确认时返回 `None`。可用 `price_subject_from_query` 解析显式主体、用 `is_price_reference` 区分指代问句、用 `price_subject_from_evidence` 在已验证的观看证据中寻找唯一主体。自然结果自己的证据字段记录在共享结果之外。
+
+| 真实 `/search` 对照 | 基线 `8ee0a90` | 修复后 |
+| --- | ---: | ---: |
+| 6 个无有效价格的定向查询中，错误返回的查询数 | 6/6 | 0/6 |
+| 上述查询返回的无依据自然项 | 12 | 0 |
+| 五个有效报价查询 | — | 5/5 正确 |
+
+原问题“蓝色水壶多少钱”在基线会播放“蓝色水壶尚未标价，旁边的帐篷售价199元”的 4 秒片段。修复后该片段仍进入候选，蓝色水壶查询返回空；问帐篷价格则可引用同片段的 19900 分。无观看、无来源或来源主体不明的指代返回空。确认观看“这是明湖杯”后，指代查询返回 4995 分并从 4 秒开始。已提交的观看事件仍须在查询时可见。对相对服务端接收时间不超过 250 毫秒的客户端提前时间保留容差，避免刚提交的事件因主机与 PostgreSQL 时钟偏差被忽略。该轮 API 样例均使用隔离 PostgreSQL schema、Vespa namespace 和临时媒体目录。
+
+原始 18 题回归的正确片段入围、放行和首条可观看均为 12/12，无答案误返回 0/6。扩充后的 26 题对应三个指标均为 18/18，无答案误返回 0/8。两组均来自 BM25、每题最多 4 候选、每题三轮的本机合成评测。定向价格样本未覆盖跨片段任意省略、价格范围、实时成交价或泛化到未经验证的外部来源。
+
+```sh
+uv run --locked pytest -q tests/test_price_evidence.py tests/test_search_price.py
+uv run --locked python -m short_video_platform search-eval --budget 4 --repeats 3
+```

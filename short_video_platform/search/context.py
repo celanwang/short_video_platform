@@ -5,6 +5,7 @@ import unicodedata
 
 from .content import Segment
 from .models import BAILIAN_MODEL_ID, ModelUnavailable, bailian_rewrite, model_request
+from .price import is_price_reference, price_subject_from_evidence
 from .query import prepare
 
 
@@ -25,7 +26,10 @@ def observation(conn, snapshot, position, item):
             SELECT jsonb_build_object('event_id', e.id, 'from_ms', e.from_ms, 'to_ms', e.to_ms)
             FROM player_events e
             WHERE e.request_id = %s AND e.position = %s AND e.type = 'watch'
-                AND e.received_at <= statement_timestamp() AND e.occurred_at <= statement_timestamp()
+                AND e.received_at <= statement_timestamp()
+                -- The browser clock may lead PostgreSQL by a fraction of a second.
+                AND (e.occurred_at <= statement_timestamp()
+                     OR e.occurred_at <= e.received_at + interval '250 milliseconds')
             ORDER BY e.occurred_at DESC, e.received_at DESC, e.id
             LIMIT 8
         ) AS watches
@@ -103,7 +107,11 @@ def extend_plan(conn, plan, source):
     explicit_new_topic = len(clauses) > 1 and _NAMED_QUESTION.search(clauses[-1]) and not (
         _REFERENT.search(clauses[-1])
     )
-    if not _REFERENT.search(plan.original) or _NEW_TOPIC.search(plan.original) or explicit_new_topic:
+    asks_price = "price" in plan.facts
+    price_query = plan.retrieval.removeprefix("的") if plan.max_duration_ms is not None else plan.retrieval
+    references_price = asks_price and is_price_reference(price_query)
+    follows_source = references_price if asks_price else bool(_REFERENT.search(plan.original))
+    if not follows_source or _NEW_TOPIC.search(plan.original) or (explicit_new_topic and not asks_price):
         return replace(plan, context={"source_entry_id": item["entry_id"], "status": "standalone_query"})
 
     context = observation(conn, snapshot, position, item)
@@ -111,6 +119,11 @@ def extend_plan(conn, plan, source):
         return replace(plan, context=context)
 
     evidence = context["evidence"]
+    if references_price:
+        subject = price_subject_from_evidence(evidence["transcript"], evidence["action"])
+        if subject is None:
+            return replace(plan, context=context)
+        plan = replace(plan, price_subject=subject, price_subject_source="watch")
     verification = " ".join(filter(None, (plan.retrieval, evidence["transcript"], evidence["action"])))
     plan = replace(plan, retrieval=verification, verification=verification, context=context)
     if mode == "source":

@@ -14,6 +14,7 @@ from short_video_platform.search.index import index_catalog
 from short_video_platform.search.query import prepare
 from test_events import event, send
 from test_lists import post_list
+from test_replay import database_now
 
 
 AMBIGUOUS = "刚才那个怎么固定"
@@ -63,6 +64,18 @@ def test_context_uses_only_committed_watches_and_freezes_snapshot(client):
     assert plan["context"]["watch"]["event_id"] == pending["event_id"]
     assert [row["event_id"] for row in plan["context"]["visible_watches"]] == [pending["event_id"]]
     assert replay(unconfirmed["request_id"])["decision"]["query_plan"] == old
+
+
+def test_context_accepts_a_confirmed_watch_with_small_client_clock_offset(client):
+    entry = stake_entry(client)
+    client_clock = datetime.fromisoformat(database_now()) + timedelta(milliseconds=180)
+    watched = event(entry, "watch", from_ms=4000, to_ms=10000, occurred_at=client_clock.isoformat())
+    assert send(client, watched).status_code == 204
+
+    result = search(client, "clock-offset", AMBIGUOUS, entry)
+    context = replay(result["request_id"])["decision"]["query_plan"]["context"]
+    assert context["watch"]["event_id"] == watched["event_id"]
+    assert result["items"][0]["start_ms"] == 4000
 
 
 def test_source_uses_distinct_evidence_from_the_same_generic_title(client, monkeypatch):
