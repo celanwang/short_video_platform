@@ -4,7 +4,11 @@ from math import ceil, floor
 import re
 import unicodedata
 
-from .price import PRICE_QUESTION, match_price, price_subject_from_query
+from .price import PRICE_QUESTION, _name_key, match_price, price_subject_from_query
+from .specifications import (
+    SPECIFICATION_QUESTIONS, match_specifications, specification_subject_from_evidence,
+    specification_subject_from_query,
+)
 
 
 _DIGITS = "零一二三四五六七八九"
@@ -21,11 +25,9 @@ _DURATION_COMPONENT = re.compile(
     rf"(?P<count>{_COUNT})\s*(?P<unit>小时|分钟|分|秒)(?P<half>\s*半)?"
 )
 _FACTS = {
-    "wind_rating": (r"抗风等级|防风等级|(?:扛|抗|耐|挡|抵御).{0,5}(?:级风|多大.{0,2}风)|几级风",
-                    rf"(?:{_COUNT})\s*级(?:大?风)?"),
-    "price": (PRICE_QUESTION, None),
-    "capacity": (r"额定.{0,6}几人|能住几人|能睡几人|容纳.{0,2}(?:人数|几人)|住多少人",
-                 rf"(?:额定|容纳|可住|可睡).{{0,8}}(?:{_COUNT})\s*(?:人|位)"),
+    "wind_rating": SPECIFICATION_QUESTIONS["wind_rating"],
+    "price": PRICE_QUESTION,
+    "capacity": SPECIFICATION_QUESTIONS["capacity"],
 }
 _WHOLE = re.compile(r"完整[的地]?|从头|全程|一遍|全部流程|从零开始")
 CONTENT_TYPES = {
@@ -60,6 +62,8 @@ class QueryPlan:
     rewrite: dict | None = None
     price_subject: str | None = None
     price_subject_source: str | None = None
+    specification_subject: str | None = None
+    specification_reference: bool = False
 
     def snapshot(self):
         return {
@@ -70,6 +74,8 @@ class QueryPlan:
             "context": self.context, "rewrite": self.rewrite,
             **({"price_subject": self.price_subject, "price_subject_source": self.price_subject_source}
                if "price" in self.facts else {}),
+            **({"specification_subject": resolved_specification_subject(self)}
+               if any(fact in SPECIFICATION_QUESTIONS for fact in self.facts) else {}),
         }
 
 
@@ -103,18 +109,44 @@ def prepare(query):
         content_type = next((kind for kind, pattern in CONTENT_TYPES.items()
                              if pattern.search(retrieval)), None)
         retrieval = _WHOLE.sub(" ", retrieval).strip()
-    facts = tuple(key for key, (trigger, _) in _FACTS.items() if re.search(trigger, normalized))
-    price_query = retrieval.removeprefix("的") if maxima else retrieval
-    subject = price_subject_from_query(price_query) if "price" in facts else None
-    return QueryPlan(query, retrieval, min(maxima, default=None), facts, scope, content_type,
-                     price_subject=subject, price_subject_source="query" if subject else None)
+    facts = tuple(key for key, trigger in _FACTS.items() if trigger.search(normalized))
+    fact_query = retrieval.removeprefix("的") if maxima else retrieval
+    has_specs = any(fact in SPECIFICATION_QUESTIONS for fact in facts)
+    spec_subject, spec_reference = specification_subject_from_query(fact_query) if has_specs else (None, False)
+    price_subject = None
+    if "price" in facts:
+        price_subject = spec_subject if has_specs else price_subject_from_query(fact_query)
+    return QueryPlan(
+        query, retrieval, min(maxima, default=None), facts, scope, content_type,
+        price_subject=price_subject, price_subject_source="query" if price_subject else None,
+        specification_subject=spec_subject, specification_reference=spec_reference,
+    )
 
 
-def supports_facts(plan, evidence, *, price_evidence=None):
-    for fact in plan.facts:
-        if fact == "price":
-            if not (price_evidence or match_price(plan.price_subject, evidence)):
-                return False
-        elif not re.search(_FACTS[fact][1], evidence):
+def resolved_specification_subject(plan):
+    if plan.specification_subject or not plan.specification_reference:
+        return plan.specification_subject
+    context = plan.context or {}
+    if context.get("status") != "used" or not context.get("watch"):
+        return None
+    evidence = context["evidence"]
+    return specification_subject_from_evidence(evidence["transcript"], evidence["action"])
+
+
+def supports_facts(plan, evidence, *, price_evidence=None, specifications=None):
+    """Verify every requested fact against the caller's evidence source."""
+    required = tuple(fact for fact in plan.facts if fact in SPECIFICATION_QUESTIONS)
+    subject = resolved_specification_subject(plan) if required else None
+    if required:
+        if not subject:
             return False
+        if specifications is None:
+            specifications = match_specifications(subject, evidence, facts=required)
+        if any(fact not in specifications for fact in required):
+            return False
+    if "price" in plan.facts:
+        price_subject = plan.price_subject or subject
+        if not price_subject or (subject and _name_key(price_subject) != _name_key(subject)):
+            return False
+        return bool(price_evidence or match_price(price_subject, evidence))
     return True
