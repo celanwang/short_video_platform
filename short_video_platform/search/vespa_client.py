@@ -1,4 +1,5 @@
 from io import BytesIO
+from math import ceil
 import os
 from pathlib import Path
 import re
@@ -68,7 +69,8 @@ class Vespa:
                     break
                 params["continuation"] = removed["continuation"]
 
-    def search(self, generation, query_terms=(), *, limit=12, max_duration_ms=None, vector=None):
+    def search(self, generation, query_terms=(), *, limit=12, max_duration_ms=None, vector=None,
+               offset=0, timeout=None):
         if not query_terms and vector is None:
             return []
         conditions = [
@@ -77,6 +79,12 @@ class Vespa:
         params = {
             "generation": generation, "manifest": "__manifest__", "hits": limit, "timeout": "0.8s",
         }
+        if offset:
+            params["offset"] = offset
+        request_options = {}
+        if timeout is not None:
+            params["timeout"] = f"{ceil(timeout * 1000)}ms"
+            request_options["timeout"] = timeout
         if vector is None:
             conditions.append("userInput(@terms)")
             params.update(terms=" ".join(query_terms), ranking="lexical", type="any")
@@ -91,7 +99,7 @@ class Vespa:
             "select * from sources video, segment where " + " and ".join(conditions)
             + " order by '[relevance]' desc, search_id asc"
         )
-        root = self.request("POST", "/search/", json=params).get("root", {})
+        root = self.request("POST", "/search/", json=params, **request_options).get("root", {})
         if root.get("errors") or not root.get("coverage", {}).get("full"):
             raise IndexUnavailable(f"incomplete Vespa results: {root.get('errors', root.get('coverage'))}")
         return [{"score": hit["relevance"], **hit["fields"]} for hit in root.get("children", [])]

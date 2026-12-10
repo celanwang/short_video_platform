@@ -1,9 +1,10 @@
 """Session feedback, lexical candidate retrieval and deterministic natural ranking."""
 
 from collections import Counter, defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from itertools import islice, zip_longest
 import re
+from time import monotonic
 
 from psycopg import sql
 
@@ -20,9 +21,11 @@ from .search.specifications import SPECIFICATION_QUESTIONS, match_specifications
 from .search.vespa_client import IndexUnavailable, Vespa, namespace
 
 
-VERSION = "session-content-v5"
+VERSION = "session-content-v6"
 CANDIDATE_LIMIT = 8
 NATURAL_LIMIT = 4
+RECALL_SECONDS = 0.6
+RECALL_BACKFILL_WINDOWS = tuple(CANDIDATE_LIMIT * size for size in (2, 4, 8))
 WATCH_TERM_LIMIT = 96
 HISTORY_TERM_RESERVE = 32
 HISTORY_MATCH_WEIGHT = 0.5
@@ -121,53 +124,129 @@ def eligible_catalog(videos, current_video, seen, pending):
     return eligible, excluded
 
 
+@dataclass
+class RecallLane:
+    window_size: int
+    target: int
+    accepted: list = field(default_factory=list)
+    rejected: list = field(default_factory=list)
+    video_ids: set = field(default_factory=set)
+    windows: list = field(default_factory=list)
+    offset: int = 0
+    stop: str | None = None
+
+    def hits(self):
+        return (self.accepted + self.rejected)[:self.window_size]
+
+    def trace(self):
+        counts = Counter()
+        for window in self.windows:
+            counts.update(window["filters"])
+        return {"windows": self.windows, "request_count": len(self.windows), "raw_hits": self.offset,
+                "eligible_videos": len(self.video_ids), "target": self.target, "filters": dict(counts),
+                "stop": self.stop or "window_budget"}
+
+
+def scan_channel(vespa, generation, name, tokens, lane, limit, deadline, videos, excluded):
+    start = monotonic()
+    remaining = deadline - start
+    if remaining <= 0:
+        lane.stop = "deadline"
+        return "Recall deadline reached"
+
+    window = {"offset": lane.offset, "limit": limit, "raw_hits": 0, "eligible_added": 0, "filters": {}}
+    lane.windows.append(window)
+    try:
+        rows = vespa.search(generation, tokens, limit=limit, offset=lane.offset, timeout=remaining)
+    except IndexUnavailable as error:
+        lane.stop = "deadline" if monotonic() >= deadline else "error"
+        window["elapsed_ms"] = round((monotonic() - start) * 1000, 3)
+        return str(error)
+    window["elapsed_ms"] = round((monotonic() - start) * 1000, 3)
+    window["raw_hits"] = len(rows)
+    lane.offset += len(rows)
+
+    reasons = Counter()
+    before = len(lane.video_ids)
+    for row in rows:
+        video_id = row["video_id"]
+        video = videos.get(video_id)
+        reason = (
+            "unknown_video" if video is None else
+            "stale_version" if row["content_version"] != video["content_version"] else
+            excluded.get(video_id) or ("duplicate_video" if video_id in lane.video_ids else None)
+        )
+        hit = {"video_id": video_id, "content_version": row["content_version"], "search_id": row["search_id"],
+               "segment_id": row.get("segment_id"), "bm25": row["score"], "filter": reason}
+        if name in {"recent_watch", "history_watch"}:
+            hit["lane"] = name.removesuffix("_watch")
+        if reason:
+            reasons[reason] += 1
+            if len(lane.rejected) < lane.window_size:
+                lane.rejected.append(hit)
+        else:
+            lane.video_ids.add(video_id)
+            if len(lane.accepted) < lane.window_size:
+                lane.accepted.append(hit)
+    window["eligible_added"] = len(lane.video_ids) - before
+    window["filters"] = dict(reasons)
+    if len(lane.video_ids) >= lane.target:
+        lane.stop = "target_met"
+    elif len(rows) < limit:
+        lane.stop = "exhausted"
+    return None
+
+
 def retrieve_channels(conn, queries, videos, excluded):
     hits = {"original": [], "watch": [], "rewrite": []}
     failures, index = {}, None
     active = {channel: tokens for channel, tokens in queries.items() if tokens}
     if not active:
-        return hits, failures, index
+        return hits, failures, index, {}
+    eligible_count = len(videos) - len(excluded)
+    split_watch = "recent_watch" in active and "history_watch" in active
+    window_sizes = {"recent_watch": 12, "history_watch": 4} if split_watch else {}
+    lanes = {}
+    for name in active:
+        window = window_sizes.get(name, 2 * CANDIDATE_LIMIT)
+        target = min(eligible_count, window // 2)
+        lanes[name] = RecallLane(window, target, stop=None if target else "no_eligible_videos")
+    if not eligible_count:
+        return hits, failures, index, {name: lane.trace() for name, lane in lanes.items()}
+
     name = namespace()
-    with Vespa(timeout=0.6) as vespa:
+    with Vespa(timeout=RECALL_SECONDS) as vespa:
         try:
             index = active_generation(conn, name)
+            deadline = monotonic() + RECALL_SECONDS
             vespa.check_generation(name, index["generation"])
         except IndexUnavailable as error:
-            return hits, {"index": str(error)}, index
-        has_two_watch_lanes = bool(active.get("recent_watch") and active.get("history_watch"))
-        watch_hits = {"recent_watch": [], "history_watch": []}
-        for channel, tokens in active.items():
-            limit = 2 * CANDIDATE_LIMIT
-            if has_two_watch_lanes and channel in watch_hits:
-                limit = limit * (3 if channel == "recent_watch" else 1) // 4
-            try:
-                rows = vespa.search(index["generation"], tokens, limit=limit)
-            except IndexUnavailable as error:
-                failures[channel] = str(error)
-                continue
-            target = watch_hits[channel] if channel in watch_hits else hits[channel]
-            for row in rows:
-                video_id = row["video_id"]
-                video = videos.get(video_id)
-                reason = (
-                    "unknown_video" if video is None else
-                    "stale_version" if row["content_version"] != video["content_version"] else
-                    excluded.get(video_id)
-                )
-                hit = {
-                    "video_id": video_id, "content_version": row["content_version"],
-                    "search_id": row["search_id"], "segment_id": row.get("segment_id"),
-                    "bm25": row["score"], "filter": reason,
-                }
-                if channel in watch_hits:
-                    hit["lane"] = channel.removesuffix("_watch")
-                target.append(hit)
-        recent = iter(watch_hits["recent_watch"])
-        for historical in watch_hits["history_watch"]:
-            hits["watch"].extend(islice(recent, 3))
-            hits["watch"].append(historical)
-        hits["watch"].extend(recent)
-    return hits, failures, index
+            for lane in lanes.values():
+                lane.stop = "index_unavailable"
+            return hits, {"index": str(error)}, index, {name: lane.trace() for name, lane in lanes.items()}
+
+        # Give every lane its initial window before spending the shared budget on backfill.
+        for window in (None, *RECALL_BACKFILL_WINDOWS):
+            for channel, lane in lanes.items():
+                if lane.stop:
+                    continue
+                error = scan_channel(vespa, index["generation"], channel, active[channel], lane,
+                                     window or lane.window_size, deadline, videos, excluded)
+                if error:
+                    failures[channel] = error
+            if all(lane.stop for lane in lanes.values()):
+                break
+
+    for channel in ("original", "rewrite"):
+        if channel in lanes:
+            hits[channel] = lanes[channel].hits()
+    recent = iter(lanes["recent_watch"].hits() if "recent_watch" in lanes else ())
+    historical_hits = lanes["history_watch"].hits() if "history_watch" in lanes else ()
+    for historical in historical_hits:
+        hits["watch"].extend(islice(recent, 3))
+        hits["watch"].append(historical)
+    hits["watch"].extend(recent)
+    return hits, failures, index, {name: lane.trace() for name, lane in lanes.items()}
 
 
 def unique_terms(text, limit=WATCH_TERM_LIMIT):
@@ -455,7 +534,7 @@ def recommend(conn, session, source, current_video, videos, queued=()):
         "history_watch": watch_recall["terms"]["history"],
         "rewrite": unique_terms(used_rewrite),
     }
-    channels, failures, index = retrieve_channels(conn, queries, videos, excluded)
+    channels, failures, index, retrieval = retrieve_channels(conn, queries, videos, excluded)
     active = {"original": bool(queries["original"]), "watch": bool(actions), "base": True}
     cold = not any(queries.values())
     pool, cold_trace = cold_start_pool(base, videos) if cold else (candidate_pool(channels, base), None)
@@ -508,7 +587,7 @@ def recommend(conn, session, source, current_video, videos, queued=()):
             "seen_video_ids": sorted(seen), "pending_video_ids": sorted(pending),
             "actions": actions, "ignored_entries": ignored,
         },
-        "channels": channels, "channel_failures": failures, "watch_recall": watch_recall,
+        "channels": channels, "channel_failures": failures, "retrieval": retrieval, "watch_recall": watch_recall,
         "cold_start": cold_trace,
         "candidate_limit": CANDIDATE_LIMIT, "natural_limit": NATURAL_LIMIT,
         "candidates": candidates, "natural_order": natural,
