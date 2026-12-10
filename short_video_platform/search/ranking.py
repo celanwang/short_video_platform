@@ -4,10 +4,14 @@ import re
 from .index import passage
 from .lexical import terms
 from .models import ModelUnavailable, RERANKER, rerank
+from .outcomes import documented_outcome, requested_outcome
 from .query import CONTENT_TYPES, supports_facts
 
 
 _STOP = set(terms("完整 从头 全程 教程 一遍 怎么 怎样 如何 步骤 想看 这个 这款 相关"))
+VERIFIERS = ("legacy", "action", "model")
+# Fixed operating point for the diagnostic model arm, without tuning on the holdout.
+MODEL_LOGIT_THRESHOLD = 0.0
 _PROCEDURE = re.compile(r"搭(建|帐|外帐)|撑.{0,2}帐|演示")
 
 
@@ -22,15 +26,25 @@ class Match:
         return self.evidence["start_ms"]
 
 
-def match_candidates(plan, hits, strategy):
+def match_candidates(plan, hits, strategy, *, verifier="action"):
     # BGE's normalized similarities cluster high. An explicit threshold still
     # allows semantic-only candidates to compete without admitting all neighbors.
-    verification = plan.verification or plan.retrieval
-    query_terms = set(terms(verification)) - _STOP
+    verification_text = plan.verification or plan.retrieval
+    query_terms = set(terms(verification_text)) - _STOP
     content_type = CONTENT_TYPES.get(plan.content_type)
-    subject_terms = set(terms(content_type.sub(" ", verification))) - _STOP if content_type else set()
+    subject_terms = set(terms(content_type.sub(" ", verification_text))) - _STOP if content_type else set()
     watched = (plan.context or {}).get("evidence")
     watched_terms = set(terms(f"{watched['transcript']} {watched['action']}")) - _STOP if watched else set()
+    goal = requested_outcome(plan.original) if verifier != "legacy" and not plan.facts else ""
+    needs_action = not plan.facts and (plan.scope == "action" or bool(goal and plan.scope != "whole"))
+    logit_by_id = {}
+    if verifier == "model" and needs_action:
+        segments = [hit for hit in hits if "segment_id" in hit]
+        if segments:
+            passages = ["。".join(filter(None, (hit.get("transcript"), hit.get("action"))))
+                        for hit in segments]
+            logits = rerank(plan.original, passages)
+            logit_by_id = {hit["search_id"]: logit for hit, logit in zip(segments, logits, strict=True)}
     matches = []
     for hit in hits:
         segment = "segment_id" in hit
@@ -46,7 +60,15 @@ def match_candidates(plan, hits, strategy):
         channels = hit["channels"]
         similarity = channels.get("vector", {}).get("score", 0)
         semantic = similarity >= 0.73
-        if not supports_facts(plan, evidence) or not (overlap or semantic):
+        verification = None
+        if segment and needs_action and verifier == "action" and goal:
+            verification = documented_outcome(goal, fields["action"])
+        if needs_action and verifier == "model":
+            logit = logit_by_id.get(hit["search_id"])
+            if logit is None or logit < MODEL_LOGIT_THRESHOLD:
+                continue
+            verification = {"method": "pair_logit", "model": RERANKER.version, "logit": logit}
+        if not supports_facts(plan, evidence) or not (overlap or semantic or verification):
             continue
         if plan.scope == "whole":
             if segment or not query_terms:
@@ -57,8 +79,8 @@ def match_candidates(plan, hits, strategy):
                 continue
             if subject_terms and not subject_terms.intersection(evidence_terms):
                 continue
-        if plan.scope == "action" and not plan.facts and (not segment or (
-            len(overlap) < min(2, len(query_terms)) and not semantic
+        if needs_action and (not segment or (
+            len(overlap) < min(2, len(query_terms)) and not (semantic or verification)
         )):
             continue
         relevance = {
@@ -74,9 +96,13 @@ def match_candidates(plan, hits, strategy):
             "rank_features": hit.get("matchfeatures", {}),
             "channels": channels,
             "fusion_score": hit["fusion_score"] if strategy == "hybrid" else None,
+            **({"verification": verification} if verification else {}),
             **({"context_term_overlap": sorted(watched_overlap)} if watched else {}),
         }, score))
-    return sorted(matches, key=lambda match: (-match.score, match.hit["search_id"]))
+    return sorted(matches, key=lambda match: (
+        match.evidence.get("verification", {}).get("method") != "action_outcome",
+        -match.score, match.hit["search_id"],
+    ))
 
 
 def best_per_video(matches):

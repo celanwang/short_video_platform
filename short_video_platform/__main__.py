@@ -36,6 +36,8 @@ def main():
     evaluate.add_argument("--budget", type=int, choices=range(1, 33), default=4, metavar="1..32")
     evaluate.add_argument("--repeats", type=int, choices=range(1, 21), default=3, metavar="1..20")
     evaluate.add_argument("--rerank", action="store_true")
+    evaluate.add_argument("--verify", choices=("legacy", "action", "model"), nargs="+",
+                          default=["action"], help="compare evidence gates on identical recalled candidates")
     evaluate.add_argument("--split", choices=("development", "holdout"))
     replay_command = commands.add_parser("replay", help="inspect a saved list decision")
     replay_command.add_argument("request_id")
@@ -66,7 +68,7 @@ def main():
 
         with connect() as conn:
             report = run_evaluation(conn, args.recall, limit=args.budget, repeats=args.repeats,
-                                    reranking=args.rerank, split=args.split)
+                                    reranking=args.rerank, split=args.split, verifiers=tuple(args.verify))
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         try:

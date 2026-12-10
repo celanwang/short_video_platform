@@ -49,6 +49,7 @@ def search_catalog(conn, plan):
         "status": "ok" if choices else "no_answer",
         "query_plan": plan.snapshot(), "index": recalled.index,
         "candidate_ids": [hit["search_id"] for hit in recalled.hits],
+        "evidence_verification": "action",
         "recall": {"requested": recalled.requested, "used": recalled.actual,
                    "degradations": recalled.degradations,
                    "candidates": {hit["search_id"]: hit["channels"] for hit in recalled.hits}},
