@@ -1,4 +1,5 @@
 const WATCH_CHUNK_MS = 15_000;
+const NONZERO_INTERSECTION = Number.EPSILON;
 
 export function formatTime(ms) {
   const seconds = Math.floor(ms / 1000);
@@ -54,7 +55,8 @@ export class Playback {
     this.pendingStart = startMs;
     this.objectUrl = objectUrl;
     this.ready = false;
-    this.visible = false;
+    this.inViewport = false;
+    this.exposureVisible = false;
     this.stalled = false;
     this.naturalEnd = false;
     this.lastStable = 0;
@@ -64,6 +66,7 @@ export class Playback {
     video.playsInline = true;
     video.muted = true;
     video.preload = "auto";
+    if (startMs > 0) video.style.visibility = "hidden";
     video.setAttribute("aria-label", entry.title);
     this.controls.hidden = false;
     this.playButton.disabled = this.range.disabled = true;
@@ -139,17 +142,16 @@ export class Playback {
 
     this.observer = new IntersectionObserver(records => {
       if (this.video !== video) return;
-      for (const record of records) {
-        this.visible = record.isIntersecting && record.intersectionRatio >= this.exposure.min_ratio;
-        this.checkExposure();
-      }
-    }, {threshold: [this.exposure.min_ratio]});
+      this.updateViewport(records);
+      this.checkExposure();
+    }, {threshold: [0, NONZERO_INTERSECTION, this.exposure.min_ratio]});
     this.observer.observe(video);
     video.src = objectUrl || entry.play_url;
   }
 
   activate() {
     this.ready = true;
+    this.video.style.visibility = "";
     this.lastStable = this.time();
     this.playButton.disabled = this.range.disabled = false;
     this.renderTime(this.lastStable);
@@ -178,7 +180,7 @@ export class Playback {
     this.stage.replaceChildren();
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.video = this.entry = this.drag = this.pendingSeek = null;
-    this.ready = this.visible = false;
+    this.ready = this.inViewport = this.exposureVisible = false;
     this.controls.hidden = true;
   }
 
@@ -242,7 +244,7 @@ export class Playback {
   }
 
   openWatch() {
-    if (this.watchStart != null || !this.ready || document.hidden || this.video.paused ||
+    if (this.watchStart != null || !this.ready || !this.inViewport || document.hidden || this.video.paused ||
         this.video.seeking || this.pendingSeek || this.drag || this.stalled ||
         this.video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
     this.watchStart = this.time();
@@ -257,9 +259,28 @@ export class Playback {
   }
 
   exposureEligible() {
-    return this.ready && this.visible && !document.hidden &&
+    return this.ready && this.exposureVisible && !document.hidden &&
       this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
       !this.impressed.has(this.entry.entry_id);
+  }
+
+  updateViewport(records) {
+    let interrupted = false;
+    for (const {isIntersecting, intersectionRatio} of records) {
+      const inViewport = isIntersecting && intersectionRatio > 0;
+      if (this.inViewport !== inViewport) {
+        this.inViewport = inViewport;
+        if (inViewport) this.openWatch();
+        else this.closeWatch();
+      }
+      this.exposureVisible = inViewport && intersectionRatio >= this.exposure.min_ratio;
+      if (!this.exposureVisible) {
+        clearTimeout(this.exposureTimer);
+        this.exposureTimer = null;
+        interrupted = true;
+      }
+    }
+    return interrupted;
   }
 
   checkExposure() {
@@ -269,15 +290,9 @@ export class Playback {
     } else if (!this.exposureTimer) {
       this.exposureTimer = setTimeout(() => {
         this.exposureTimer = null;
-        const records = this.observer.takeRecords();
-        if (records.length) {
-          const visible = record => record.isIntersecting &&
-            record.intersectionRatio >= this.exposure.min_ratio;
-          this.visible = visible(records.at(-1));
-          if (!records.every(visible)) {
-            this.checkExposure();
-            return;
-          }
+        if (this.updateViewport(this.observer.takeRecords())) {
+          this.checkExposure();
+          return;
         }
         if (!this.exposureEligible()) return;
         this.impressed.add(this.entry.entry_id);

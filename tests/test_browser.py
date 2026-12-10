@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from short_video_platform.identity import COOKIE
+from short_video_platform.player.watch import overlap, watch_intervals
 from short_video_platform.replay import replay
 from test_events import event, stored_events
 from test_lists import QUERY
@@ -58,6 +59,42 @@ def open_search(page, query=QUERY):
     with page.expect_response(lambda r: r.url.endswith("/search") and r.ok) as search:
         page.get_by_role("button", name="搜索", exact=True).click()
     return search.value.json()
+
+
+def first_presented_frame(page, result, low_ms, high_ms):
+    result.evaluate("""button => {
+        window.resultFrame = new Promise(resolve => {
+            button.addEventListener('click', () => {
+                const clicked = performance.now();
+                const stage = document.querySelector('#stage');
+                const previous = stage.querySelector('video');
+                const observer = new MutationObserver(() => {
+                    const video = stage.querySelector('video');
+                    if (!video || video === previous) return;
+                    observer.disconnect();
+                    const capture = (_now, frame) => {
+                        if (getComputedStyle(video).visibility !== 'visible') {
+                            video.requestVideoFrameCallback(capture);
+                            return;
+                        }
+                        resolve({media_ms: frame.mediaTime * 1000,
+                                 click_to_frame_ms: frame.expectedDisplayTime - clicked});
+                    };
+                    video.requestVideoFrameCallback(capture);
+                });
+                observer.observe(stage, {childList: true});
+            }, {once: true, capture: true});
+        });
+    }""")
+    result.click()
+    page.wait_for_function("""() => Promise.race([
+        window.resultFrame.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 50))
+    ])""", timeout=5000)
+    frame = page.evaluate("window.resultFrame")
+    assert low_ms <= frame["media_ms"] <= high_ms
+    assert frame["click_to_frame_ms"] >= 0
+    print(f"Chromium target frame: {frame}")
+    return frame
 
 
 def open_tutorial(page, fast=False):
@@ -440,7 +477,7 @@ def test_search_plays_action_and_whole_tutorial_and_displays_no_answer(base_url,
     initial_feed(page, base_url)
     action = open_search(page, "雨天怎么先搭外帐")
     assert [(item["video_id"], item["start_ms"]) for item in action["items"]] == [("A", 35000)]
-    page.get_by_role("button", name="雨天先搭外帐 0:35").click()
+    first_presented_frame(page, page.get_by_role("button", name="雨天先搭外帐 0:35"), 34933, 35133)
     wait_position(page, 35, 35.9)
     assert all(row["type"] != "seek" for row in stored_events(action["request_id"]))
 
@@ -691,3 +728,71 @@ def test_401_pauses_old_scope_and_fresh_session_delivers(page, base_url, deliver
     wait_rows(page, fresh_request_id, lambda rows: any(row["type"] == "impression" for row in rows))
     assert journal(page, scope) == old_journal
     assert stored_events(request_id) == []
+
+
+def move_video_outside_viewport(page, outside):
+    return page.locator("video").evaluate("""(video, outside) => new Promise(resolve => {
+        const observer = new IntersectionObserver(([entry]) => {
+            if ((entry.intersectionRatio === 0) !== outside) return;
+            observer.disconnect();
+            resolve(video.currentTime);
+        });
+        observer.observe(video);
+        video.parentElement.style.transform = outside ? 'translateY(120vh)' : '';
+    })""", outside)
+
+
+def test_watch_excludes_playback_outside_the_viewport(base_url, page):
+    request_id = initial_feed(page, base_url)["request_id"]
+    wait_position(page, 0.5, 2)
+    left = move_video_outside_viewport(page, True)
+    assert page.locator("video").evaluate("""v =>
+        document.visibilityState === 'visible' && !v.paused &&
+        v.getBoundingClientRect().top >= innerHeight
+    """)
+    wait_position(page, left + 1.2, left + 2.5)
+    returned = move_video_outside_viewport(page, False)
+    wait_position(page, returned + 0.4, returned + 2)
+    page.get_by_role("button", name="暂停").click()
+    rows = wait_rows(page, request_id, lambda rows: sum(row["type"] == "watch" for row in rows) >= 2)
+    watches = [row for row in rows if row["type"] == "watch"]
+    assert len(watches) == 2
+    assert abs(watches[0]["to_ms"] - round(left * 1000)) <= 100
+    assert abs(watches[1]["from_ms"] - round(returned * 1000)) <= 100
+    assert watches[1]["from_ms"] - watches[0]["to_ms"] >= 1_000
+
+
+@pytest.mark.parametrize("repeat", [False, True], ids=["seek-and-leave", "play-after-seek"])
+def test_stake_coverage_counts_only_played_overlap(base_url, page, repeat):
+    initial_feed(page, base_url)
+    search = open_search(page, "地钉怎么固定帐篷")
+    item = search["items"][0]
+    assert (item["video_id"], item["start_ms"]) == ("D", 4_000)
+    first_presented_frame(page, page.get_by_role("button", name="地钉操作特写 0:04"), 3933, 4133)
+    page.locator("video").evaluate("(v) => { v.playbackRate = 4; }")
+    wait_position(page, 14, 14.4)
+    page.get_by_role("button", name="暂停").click()
+    drag_to(page, 4)
+    wait_position(page, 3.85, 4.15)
+
+    if repeat:
+        page.get_by_role("button", name="播放").click()
+        wait_position(page, 10, 10.3)
+        page.get_by_role("button", name="暂停").click()
+    return_to_feed(page, search)
+
+    rows = [row for row in stored_events(search["request_id"]) if row["type"] in {"watch", "seek"}]
+    [seek_index] = [i for i, row in enumerate(rows) if row["type"] == "seek"]
+    assert seek_index > 0
+    assert bool(rows[seek_index + 1:]) is repeat
+    seek = rows[seek_index]
+    assert seek["from_ms"] >= 14_000 and 3850 <= seek["to_ms"] <= 4150
+    coverage, replayed = watch_intervals(rows)
+    covered_ms = overlap(coverage, 4000, 14000)
+    repeat_ms = overlap(replayed, 4000, 14000)
+    print(f"Chromium stake action: {covered_ms} ms coverage, {repeat_ms} ms rewatch")
+    assert 9800 <= covered_ms <= 10000
+    if repeat:
+        assert 5750 <= repeat_ms <= 6300
+    else:
+        assert repeat_ms == 0
