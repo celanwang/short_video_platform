@@ -74,7 +74,7 @@ def observation(conn, snapshot, position, item, *, identify_product=None):
                  ORDER BY occurred_at DESC, received_at DESC, id LIMIT 8)
                 UNION ALL
                 (SELECT * FROM visible WHERE type = 'seek'
-                 ORDER BY occurred_at DESC, received_at DESC, id LIMIT 1)
+                 ORDER BY occurred_at DESC, received_at DESC, id LIMIT 2)
             ) e
             ORDER BY e.occurred_at DESC, e.received_at DESC, e.id
         ) AS events
@@ -92,6 +92,11 @@ def observation(conn, snapshot, position, item, *, identify_product=None):
     latest_seek = next((row for kind, row in events if kind == "seek"), None)
     if latest_seek:
         context["latest_seek"] = latest_seek
+
+    landing = None
+    if events and events[0][0] == "seek":
+        landing = latest_seek["to_ms"]
+        events = events[1:]
     if not events or events[0][0] != "watch":
         return {**context, "status": "no_watched_evidence"}
 
@@ -105,12 +110,18 @@ def observation(conn, snapshot, position, item, *, identify_product=None):
         watches.append(row)
         start = row["from_ms"]
     span = {"from_ms": start, "to_ms": latest["to_ms"]}
+    # A drag can stay inside the confirmed clip, but cannot extend its coverage.
+    if landing is not None and not start <= landing < span["to_ms"]:
+        return {**context, "status": "no_watched_evidence"}
     context["watch_span"] = {**span, "event_ids": [row["event_id"] for row in reversed(watches)]}
     context["watch"] = latest
 
     segments = [Segment.from_record(record) for record in captured["segments"] or []]
     overlaps = overlap_for_watch(segments, span)
-    at_end = [row for row in overlaps if row["covered_to_ms"] == span["to_ms"]]
+    at_end = [
+        row for row in overlaps if row["covered_to_ms"] == span["to_ms"]
+        and (landing is None or row["start_ms"] <= landing < row["end_ms"])
+    ]
     if not at_end:
         return {**context, "status": "no_watched_evidence"}
     if identify_product:

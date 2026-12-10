@@ -68,6 +68,22 @@ def test_unannotated_watch_after_seek_cannot_inherit_product_or_call_model(clien
     assert replay(searched[0]["request_id"])["decision"]["query_plan"]["context"] == context
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_seek_back_inside_latest_confirmed_clip_keeps_product_evidence(client, material, split):
+    material()
+    entry = from_search_after_feed(client)
+    if split:
+        first = watch(client, entry, 8500, 10000)
+    watched = watch(client, entry, 10000 if split else 8500, 11500)
+    moved = seek(client, entry, 11500, 9000)
+    _, trace = request(client, "search", query=REFERENCE, source_entry_id=entry["entry_id"])
+    plan = trace["decision"]["query_plan"]
+    assert plan["price_subject"] == "营地装备包"
+    assert plan["context"]["watch"]["event_id"] == watched
+    assert plan["context"]["latest_seek"]["event_id"] == moved
+    assert plan["context"]["watch_span"]["event_ids"] == ([first, watched] if split else [watched])
+
+
 @pytest.mark.parametrize("same_product", [False, True])
 def test_contiguous_watch_fragments_keep_the_same_product_evidence_as_one_interval(client, material, same_product):
     material(same_product=same_product)
