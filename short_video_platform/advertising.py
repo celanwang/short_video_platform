@@ -20,7 +20,7 @@ from .search.price import match_price
 from .search.query import prepare, supports_facts
 
 
-VERSION = "local-campaigns-v3"
+VERSION = "local-campaigns-v4"
 REFUSAL = re.compile(
     r"(?:不(?:要|想|接受|看)|别|拒绝)(?:给我)?(?:看|推荐|推送|投放|有)?(?:任何|商业)?(?:广告|带货|推广)|无广告"
 )
@@ -202,6 +202,8 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
     names = names_by_product(products)
     watched_text = " ".join(action["text"] for action in watched)
     refused = REFUSAL.search(plan.original)
+    seen = set((feedback or {}).get("seen_video_ids", []))
+    queued = set((feedback or {}).get("pending_video_ids", []))
     videos, eligible = {}, []
     for campaign in rows:
         video = campaign.pop("material")
@@ -229,7 +231,8 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
             campaign_condition(campaign, scene, checked_at), media_condition(video),
             "duration_limit" if plan.max_duration_ms is not None and video["duration_ms"] > plan.max_duration_ms else None,
             "current_video" if video_id == (source or {}).get("current_video_id") else None,
-            "already_exposed" if video_id in (feedback or {}).get("seen_video_ids", []) else None,
+            "already_exposed" if video_id in seen else None,
+            "already_queued" if video_id in queued else None,
             unverified if price_intent is not None or recalled else None,
             "not_recalled" if not recalled else None,
         ) if reason is not None), None)
