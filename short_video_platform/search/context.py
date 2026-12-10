@@ -145,15 +145,20 @@ def extend_plan(conn, plan, source):
         _REFERENT.search(clauses[-1])
     )
     asks_price = "price" in plan.facts
+    asks_specification = any(fact in SPECIFICATION_QUESTIONS for fact in plan.facts)
     price_query = plan.retrieval.removeprefix("的") if plan.max_duration_ms is not None else plan.retrieval
     references_price = asks_price and is_price_reference(price_query)
-    follows_source = references_price if asks_price else bool(_REFERENT.search(plan.original))
-    if not follows_source or _NEW_TOPIC.search(plan.original) or (explicit_new_topic and not asks_price):
+    if asks_price:
+        follows_source = references_price
+    elif asks_specification:
+        follows_source = plan.specification_reference
+    else:
+        follows_source = bool(_REFERENT.search(plan.original)) and not explicit_new_topic
+    if not follows_source or _NEW_TOPIC.search(plan.original):
         return replace(plan, context={"source_entry_id": item["entry_id"], "status": "standalone_query"})
 
     identify_product = None
     if references_price or plan.specification_reference:
-        asks_specification = any(fact in SPECIFICATION_QUESTIONS for fact in plan.facts)
         identify_product = specification_subject_from_evidence if asks_specification else price_subject_from_evidence
     context = observation(conn, snapshot, position, item, identify_product=identify_product)
     if context["status"] != "used":

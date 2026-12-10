@@ -4,6 +4,8 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 import pytest
 
+from conftest import database_schema
+from short_video_platform.__main__ import initialize
 from short_video_platform.db import connect
 from short_video_platform.replay import replay
 from short_video_platform.search.index import index_catalog
@@ -18,42 +20,36 @@ from test_replay import database_now
 @pytest.fixture
 def specifications(client, monkeypatch):
     namespace = "search-specs-" + uuid4().hex
-    monkeypatch.setenv("SEARCH_NAMESPACE", namespace)
-    monkeypatch.setenv("SEARCH_CONTEXT", "source")
-    with connect() as conn:
-        original = conn.execute("SELECT segments FROM videos WHERE id = 'D'").fetchone()["segments"]
-        conn.execute("UPDATE videos SET segments = %s WHERE id = 'D'", (Jsonb([
-            {"id": "compare-wind", "start_ms": 4000, "end_ms": 12000,
-             "text": "蓝帐篷未公布抗风等级，旁边的红帐篷可抗8级风。"},
-            {"id": "compare-capacity", "start_ms": 12000, "end_ms": 18000,
-             "text": "蓝帐篷未公布容纳人数，旁边的红帐篷可住4人。"},
-        ]),))
-        for video_id, title, subtitle in (
-            ("spec-combined", "野岭帐篷规格", "野岭帐篷售价199元，可抗八级风，额定可住四人。"),
-            ("spec-neighbor", "树脊帐篷规格", "树脊帐篷售价199元，海边帐篷可抗8级风。"),
-            ("spec-title-only", "白岭帐篷可抗9级风", "展示包装外观。"),
-            ("spec-identified", "独立规格示范", "雪谷帐篷防风等级为五级。"),
-        ):
-            conn.execute("""
-                INSERT INTO videos (id, title, media_key, duration_ms, segments)
-                VALUES (%s, %s, 'D.mp4', 18000, %s)
-                """, (video_id, title, Jsonb([
-                    {"id": "details", "start_ms": 4000, "end_ms": 12000, "text": subtitle},
-                ])))
-    try:
+    with database_schema():
+        monkeypatch.setenv("SEARCH_NAMESPACE", namespace)
+        monkeypatch.setenv("SEARCH_CONTEXT", "source")
+        initialize()
         with connect() as conn:
-            index_catalog(conn)
-        yield
-    finally:
-        with connect() as conn:
-            conn.execute("UPDATE videos SET segments = %s WHERE id = 'D'", (Jsonb(original),))
-            conn.execute("""
-                DELETE FROM videos
-                WHERE id IN ('spec-combined', 'spec-neighbor', 'spec-title-only', 'spec-identified')
-                """)
-            conn.execute("DELETE FROM search_indexes WHERE namespace = %s", (namespace,))
-        with Vespa(timeout=10) as vespa:
-            vespa.remove_inactive(namespace, None)
+            conn.execute("UPDATE videos SET segments = %s WHERE id = 'D'", (Jsonb([
+                {"id": "compare-wind", "start_ms": 4000, "end_ms": 12000,
+                 "text": "蓝帐篷未公布抗风等级，旁边的红帐篷可抗8级风。"},
+                {"id": "compare-capacity", "start_ms": 12000, "end_ms": 18000,
+                 "text": "蓝帐篷未公布容纳人数，旁边的红帐篷可住4人。"},
+            ]),))
+            for video_id, title, subtitle in (
+                ("spec-combined", "野岭帐篷规格", "野岭帐篷售价199元，可抗八级风，额定可住四人。"),
+                ("spec-neighbor", "树脊帐篷规格", "树脊帐篷售价199元，海边帐篷可抗8级风。"),
+                ("spec-title-only", "白岭帐篷可抗9级风", "展示包装外观。"),
+                ("spec-identified", "独立规格示范", "雪谷帐篷防风等级为五级。"),
+            ):
+                conn.execute("""
+                    INSERT INTO videos (id, title, media_key, duration_ms, segments)
+                    VALUES (%s, %s, 'D.mp4', 18000, %s)
+                    """, (video_id, title, Jsonb([
+                        {"id": "details", "start_ms": 4000, "end_ms": 12000, "text": subtitle},
+                    ])))
+        try:
+            with connect() as conn:
+                index_catalog(conn)
+            yield
+        finally:
+            with Vespa(timeout=10) as vespa:
+                vespa.remove_inactive(namespace, None)
 
 
 def search(client, query, **arguments):
@@ -147,23 +143,30 @@ def test_real_spec_reference_needs_an_unambiguous_confirmed_subject(client, spec
     source, _ = search(client, "独立规格示范")
     entry = source["items"][0]
     assert entry["video_id"] == "spec-identified"
-    followup = "刚才那款能抗几级风"
-    assert not search(client, followup, source_entry_id=entry["entry_id"])[0]["items"]
+    followups = ("刚才那款能抗几级风", "那款能抗几级风")
+    for query in followups:
+        assert not search(client, query, source_entry_id=entry["entry_id"])[0]["items"]
 
     watched = event(entry, "watch", from_ms=4000, to_ms=9000, occurred_at=database_now())
     assert send(client, watched).status_code == 204
-    answer, saved = search(client, followup, source_entry_id=entry["entry_id"])
-    assert [(item["video_id"], item["start_ms"]) for item in answer["items"]] == [("spec-identified", 4000)]
+    for query in followups:
+        answer, saved = search(client, query, source_entry_id=entry["entry_id"])
+        assert [(item["video_id"], item["start_ms"]) for item in answer["items"]] == [("spec-identified", 4000)]
+        plan = saved["decision"]["query_plan"]
+        assert plan["specification_subject"] == "雪谷帐篷"
+        assert plan["context"]["watch"]["event_id"] == watched["event_id"]
+        assert saved["items"][0]["evidence"]["specifications"]["wind_rating"]["value"] == 5
+
+    answer, saved = search(client, "刚才那段看完了，红帐篷能抗几级风", source_entry_id=entry["entry_id"])
+    assert [(item["video_id"], item["start_ms"]) for item in answer["items"]] == [("D", 4000)]
     plan = saved["decision"]["query_plan"]
-    assert plan["specification_subject"] == "雪谷帐篷"
-    assert plan["context"]["watch"]["event_id"] == watched["event_id"]
-    assert saved["items"][0]["evidence"]["specifications"]["wind_rating"]["value"] == 5
+    assert plan["context"]["status"] == "standalone_query" and plan["specification_subject"] == "红帐篷"
 
     source, _ = search(client, "地钉操作特写")
     entry = next(item for item in source["items"] if item["video_id"] == "D")
     assert send(client, event(entry, "watch", from_ms=4000, to_ms=9000,
                               occurred_at=database_now())).status_code == 204
-    answer, saved = search(client, followup, source_entry_id=entry["entry_id"])
+    answer, saved = search(client, followups[-1], source_entry_id=entry["entry_id"])
     assert answer["items"] == []
     plan = saved["decision"]["query_plan"]
     assert plan["context"]["status"] == "used" and plan["specification_subject"] is None
