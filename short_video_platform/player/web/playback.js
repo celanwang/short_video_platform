@@ -7,7 +7,7 @@ export function formatTime(ms) {
 }
 
 export class Playback {
-  constructor(stage, controls, exposure, emit, mediaError) {
+  constructor(stage, controls, exposure, emit, mediaError, onEnded) {
     this.stage = stage;
     this.controls = controls;
     this.playButton = controls.querySelector("#play");
@@ -16,6 +16,7 @@ export class Playback {
     this.exposure = exposure;
     this.emit = emit;
     this.mediaError = mediaError;
+    this.onEnded = onEnded;
     this.impressed = new Set();
 
     this.playButton.addEventListener("click", () => this.toggle());
@@ -129,11 +130,13 @@ export class Playback {
     });
     on("ended", () => {
       this.closeWatch();
-      if (this.naturalEnd && !this.pendingSeek && !this.drag && !video.seeking) {
+      const endedNaturally = this.naturalEnd && !this.pendingSeek && !this.drag && !video.seeking;
+      if (endedNaturally) {
         this.emit(this.entry, "ended");
       }
       this.naturalEnd = false;
       this.renderPlayButton();
+      if (endedNaturally) this.onEnded();
     });
     on("error", () => {
       this.closeWatch();
@@ -256,6 +259,11 @@ export class Playback {
     this.watchStart = null;
     const to = end ?? (this.video.seeking ? this.lastStable : this.time());
     if (to > from) this.emit(this.entry, "watch", {from_ms: from, to_ms: to});
+  }
+
+  checkpointWatch() {
+    this.closeWatch();
+    this.openWatch();
   }
 
   exposureEligible() {

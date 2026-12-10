@@ -8,6 +8,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import uvicorn
+from playwright.sync_api import sync_playwright
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -93,3 +94,23 @@ def base_url(shared_base_url):
 def client(base_url):
     with httpx.Client(base_url=base_url, timeout=5) as http:
         yield http
+
+
+@pytest.fixture(scope="session")
+def browser():
+    with sync_playwright() as playwright:
+        channel = os.environ.get("PLAYWRIGHT_CHANNEL")
+        browser = playwright.chromium.launch(channel=channel)
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def page(browser):
+    context = browser.new_context(viewport={"width": 1180, "height": 860})
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(error))
+    yield page
+    context.close()
+    assert not errors, errors

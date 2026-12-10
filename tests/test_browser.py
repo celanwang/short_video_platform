@@ -1,12 +1,11 @@
 from datetime import timedelta
 import json
-import os
 import subprocess
 import sys
 from time import monotonic
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
 from short_video_platform import ad_ledger
 from short_video_platform.identity import COOKIE
@@ -15,26 +14,6 @@ from short_video_platform.replay import replay
 from test_ad_ledger import ledger
 from test_events import event, stored_events
 from test_lists import QUERY
-
-
-@pytest.fixture(scope="session")
-def browser():
-    with sync_playwright() as playwright:
-        channel = os.environ.get("PLAYWRIGHT_CHANNEL")
-        browser = playwright.chromium.launch(channel=channel)
-        yield browser
-        browser.close()
-
-
-@pytest.fixture
-def page(browser):
-    context = browser.new_context(viewport={"width": 1180, "height": 860})
-    page = context.new_page()
-    errors = []
-    page.on("pageerror", lambda error: errors.append(error))
-    yield page
-    context.close()
-    assert not errors, errors
 
 
 def initial_feed(page, base_url):

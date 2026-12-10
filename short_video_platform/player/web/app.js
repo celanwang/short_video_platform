@@ -20,7 +20,9 @@ function message(node, text) {
 const status = text => message(el("status"), text);
 const outbox = new Outbox(config.outbox_scope, text => message(el("event-status"), text));
 const playback = new Playback(el("stage"), el("controls"), config.exposure,
-  (...args) => outbox.add(...args), status);
+  (...args) => outbox.add(...args), status, () => {
+    if (scene === "feed" && !queue[index + 1] && tail?.state === "idle") void loadMore();
+  });
 
 let generation = 0;
 let scene = "feed";
@@ -31,9 +33,9 @@ let prefetched = null;
 let saved = null;
 let searchRequest = null;
 let feedSource = null;
+let tail = null;
 
-async function requestList(scene, body) {
-  const key = crypto.randomUUID();
+async function requestList(scene, body, key = crypto.randomUUID()) {
   for (let attempt = 0; ; attempt++) {
     let response;
     try {
@@ -60,9 +62,13 @@ function cancelPrefetch() {
 }
 
 async function prefetchNext() {
-  cancelPrefetch();
   const next = queue[index + 1];
-  if (!next || queueState !== "ready" || scene !== "feed") return;
+  if (!next || queueState !== "ready" || scene !== "feed") {
+    cancelPrefetch();
+    return;
+  }
+  if (prefetched?.entry === next.entry_id) return;
+  cancelPrefetch();
 
   const version = generation;
   const task = prefetched = {entry: next.entry_id, controller: new AbortController()};
@@ -96,6 +102,7 @@ function showItem(item, start = item?.start_ms, autoplay = true) {
 
 function showScene(next) {
   scene = next;
+  tail = null;
   el("scene").textContent = next === "feed" ? "推荐流" : "片段搜索";
   el("feed-navigation").hidden = next !== "feed";
   el("search-results").hidden = next !== "search";
@@ -106,11 +113,38 @@ function showScene(next) {
 function renderQueue() {
   const ready = queueState === "ready";
   const next = ready ? queue[index + 1] : null;
+  const canContinue = ready && queue[index] && ["idle", "failed"].includes(tail?.state);
   previousButton.disabled = !ready || index === 0;
-  nextButton.disabled = !next;
+  nextButton.disabled = !next && !canContinue;
+  refresh.hidden = queueState !== "unavailable" && tail?.state !== "failed";
   const empty = queueState === "loading" ? "正在更新…" : "推荐队列待更新";
-  nextTitle.textContent = ready ? (next?.title ?? "暂无待播视频") : empty;
+  const tailMessage = {
+    idle: "继续加载推荐",
+    loading: "正在加载更多推荐…",
+    failed: "加载失败，请重试",
+    exhausted: "暂无待播视频",
+  };
+  nextTitle.textContent = ready ? (next?.title ?? tailMessage[tail?.state]) : empty;
   nextTitle.dataset.entryId = next?.entry_id ?? "";
+}
+
+function setTail(response, appended) {
+  tail = {
+    requestId: response.request_id,
+    key: crypto.randomUUID(),
+    state: appended ? "idle" : "exhausted",
+  };
+}
+
+function appendItems(items) {
+  const existing = new Set(queue.map(item => item.video_id));
+  const added = items.filter(item => {
+    if (existing.has(item.video_id)) return false;
+    existing.add(item.video_id);
+    return true;
+  });
+  queue.push(...added);
+  return added.length;
 }
 
 async function loadFeed({restore = null, source = null, settle = false} = {}) {
@@ -130,10 +164,9 @@ async function loadFeed({restore = null, source = null, settle = false} = {}) {
     const response = await requestList("feed", source ? {source_request_id: source} : {});
     if (version !== generation) return;
     const current = playback.entry;
-    if (current) {
-      queue = queue.concat(response.items.filter(item => item.video_id !== current.video_id));
-    } else {
-      queue = response.items;
+    if (!current) queue = [];
+    setTail(response, appendItems(response.items));
+    if (!current) {
       index = 0;
       showItem(queue[0]);
     }
@@ -148,6 +181,33 @@ async function loadFeed({restore = null, source = null, settle = false} = {}) {
   }
   renderQueue();
   if (queueState === "ready") void prefetchNext();
+}
+
+async function loadMore(advance = false) {
+  const task = tail;
+  if (scene !== "feed" || queueState !== "ready" || !["idle", "failed"].includes(task?.state)) return;
+  const version = generation;
+  const video = playback.video;
+  task.state = "loading";
+  status("");
+  renderQueue();
+
+  playback.checkpointWatch();
+  const confirmed = await outbox.flushBeforeList();
+  if (version !== generation) return;
+  try {
+    const response = await requestList("feed", {previous_feed_request_id: task.requestId}, task.key);
+    if (version !== generation) return;
+    setTail(response, appendItems(response.items));
+    if (advance && playback.video === video) move(1);
+    if (!confirmed) status("推荐已按服务端确认的事件更新。");
+  } catch {
+    if (version !== generation) return;
+    task.state = "failed";
+    status("未能获取更多推荐，请重试。");
+  }
+  renderQueue();
+  void prefetchNext();
 }
 
 function renderResults(items) {
@@ -222,9 +282,15 @@ function move(delta) {
   void prefetchNext();
 }
 
-nextButton.addEventListener("click", () => move(1));
+nextButton.addEventListener("click", () => {
+  if (queue[index + 1]) move(1);
+  else void loadMore(true);
+});
 previousButton.addEventListener("click", () => move(-1));
-refresh.addEventListener("click", () => void loadFeed({source: feedSource, settle: true}));
+refresh.addEventListener("click", () => {
+  if (queueState === "unavailable") void loadFeed({source: feedSource, settle: true});
+  else void loadMore();
+});
 
 function recordLandingClick() {
   const item = playback.entry;
