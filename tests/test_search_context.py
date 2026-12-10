@@ -159,9 +159,48 @@ def test_context_comparison_with_stub_and_timeout(client, monkeypatch):
     assert switched["items"] == []
     assert replay(switched["request_id"])["decision"]["query_plan"]["context"]["status"] == "standalone_query"
     monkeypatch.delenv("SEARCH_REWRITE_URL")
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     base = search(client, "no-rewriter", WITH_LIMIT, entry)
     status = replay(base["request_id"])["decision"]["query_plan"]["rewrite"]
     assert status == {"status": "fallback", "reason": "rewrite_not_configured"}
+
+
+def test_bailian_rewrite_uses_watched_evidence_and_handles_empty_response(client, monkeypatch):
+    monkeypatch.setenv("SEARCH_CONTEXT", "rewrite")
+    monkeypatch.delenv("SEARCH_REWRITE_URL", raising=False)
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "test-key")
+    monkeypatch.setenv("DASHSCOPE_BASE_URL", "https://bailian.invalid/compatible-mode/v1")
+    monkeypatch.setenv("SEARCH_REWRITE_TIMEOUT_SECONDS", "4")
+    entry = stake_entry(client)
+    assert send(client, watch(entry)).status_code == 204
+
+    response = {"choices": [{"message": {"content": "Q45 敲入地钉 固定帐篷"}}]}
+
+    def complete(path, payload, *, timeout, url, headers):
+        assert path == "/chat/completions"
+        assert url == "https://bailian.invalid/compatible-mode/v1"
+        assert headers == {"Authorization": "Bearer test-key"}
+        assert timeout == 4
+        assert payload["model"] == "qwen3.8-flash"
+        assert payload["enable_thinking"] is False
+        assert WITH_LIMIT in payload["messages"][1]["content"]
+        assert "地钉操作特写" in payload["messages"][1]["content"]
+        assert "敲入地钉" in payload["messages"][1]["content"]
+        return response
+
+    monkeypatch.setattr("short_video_platform.search.models.model_request", complete)
+    result = search(client, "bailian-rewrite", WITH_LIMIT, entry)
+    plan = replay(result["request_id"])["decision"]["query_plan"]
+    assert plan["max_duration_ms"] == 180_000
+    assert plan["rewrite"] == {
+        "status": "used", "model": "dashscope/qwen3.8-flash", "query": "敲入地钉 固定帐篷",
+    }
+
+    response["choices"].clear()
+    fallback = search(client, "bailian-empty", WITH_LIMIT, entry)
+    assert (fallback["items"][0]["video_id"], fallback["items"][0]["start_ms"]) == ("D", 4000)
+    plan = replay(fallback["request_id"])["decision"]["query_plan"]
+    assert plan["rewrite"] == {"status": "fallback", "reason": "invalid_rewrite_response"}
 
 
 def test_http_rewrite_timeout_preserves_verified_source_search(client, monkeypatch):

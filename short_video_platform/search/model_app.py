@@ -11,7 +11,7 @@ from transformers import (
 )
 from typing import Annotated
 
-from .models import EMBEDDING, QUERY_PREFIX, RERANKER, REWRITER
+from .models import EMBEDDING, QUERY_PREFIX, RERANKER, REWRITER, rewrite_messages
 
 
 class EmbedRequest(BaseModel):
@@ -69,13 +69,7 @@ def app_factory():
     @app.post("/rewrite")
     def rewrite(body: RewriteRequest):
         tokenizer, network = load(REWRITER, AutoModelForCausalLM)
-        messages = [
-            {"role": "system", "content":
-                "为中文视频检索改写指代问题。只输出搜索短语。"
-                "从视频标题、字幕或动作描述中照抄关键词，空格分隔。不回答问题，不添加时间和型号。"},
-            {"role": "user", "content":
-                f"原问题：{body.query}\n标题：{body.title}\n字幕：{body.transcript}\n动作：{body.action}"},
-        ]
+        messages = rewrite_messages(**body.model_dump())
         prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         tokens = tokenizer(prompt, return_tensors="pt")
         with torch.inference_mode():

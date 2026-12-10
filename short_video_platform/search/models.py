@@ -24,6 +24,8 @@ RERANKER = Model("BAAI/bge-reranker-base",
                  "2cfc18c9415c912f9d8155881c133215df768a70", "pair-logit-512-v1")
 REWRITER = Model("Qwen/Qwen2.5-0.5B-Instruct",
                  "7ae557604adf67be50417f59c2c2f167def9a775", "greedy-32-v1")
+BAILIAN_REWRITER = "qwen3.8-flash"
+BAILIAN_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 EMBEDDING_SIZE = 512
 QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
 
@@ -32,19 +34,49 @@ class ModelUnavailable(RuntimeError):
     pass
 
 
-def model_request(path, payload, *, timeout, url=None):
+def model_request(path, payload, *, timeout, url=None, headers=None):
     url = url or os.environ.get("SEARCH_MODEL_URL")
     if not url:
         raise ModelUnavailable("model_service_not_configured")
     try:
         with httpx.Client(timeout=timeout, trust_env=False) as client:
-            response = client.post(url.rstrip("/") + path, json=payload)
+            response = client.post(url.rstrip("/") + path, json=payload, headers=headers)
             response.raise_for_status()
             return response.json()
     except httpx.TimeoutException as exc:
         raise ModelUnavailable("model_timeout") from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise ModelUnavailable("model_service_unavailable") from exc
+
+
+def rewrite_messages(*, query, title, transcript, action):
+    return [
+        {"role": "system", "content":
+            "为中文视频检索改写指代问题。只输出搜索短语。"
+            "从视频标题、字幕或动作描述中照抄关键词，空格分隔。不回答问题，不添加时间和型号。"},
+        {"role": "user", "content":
+            f"原问题：{query}\n标题：{title}\n字幕：{transcript}\n动作：{action}"},
+    ]
+
+
+def bailian_rewrite(body, *, api_key, timeout):
+    payload = {
+        "model": BAILIAN_REWRITER,
+        "messages": rewrite_messages(**body),
+        "enable_thinking": False,
+        "temperature": 0,
+        "max_tokens": 32,
+    }
+    url = os.environ.get("DASHSCOPE_BASE_URL") or BAILIAN_BASE_URL
+    data = model_request("/chat/completions", payload, timeout=timeout, url=url,
+                         headers={"Authorization": f"Bearer {api_key}"})
+    try:
+        query = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ModelUnavailable("invalid_rewrite_response") from exc
+    if not isinstance(query, str) or not query.strip():
+        raise ModelUnavailable("invalid_rewrite_response")
+    return {"version": f"dashscope/{BAILIAN_REWRITER}", "query": query.strip()}
 
 
 def embeddings(texts, *, query=False, timeout=1):

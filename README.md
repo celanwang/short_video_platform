@@ -51,7 +51,15 @@ uv run --locked --extra search-models uvicorn short_video_platform.search.model_
 
 播放器从当前展示项发起搜索，并先尝试结算观看区间。默认 `SEARCH_CONTEXT=source`，只对指代问句引用同一会话、当前素材版本中已确认的观看区间及其重叠片段。用 `SEARCH_CONTEXT=off` 运行原查询对照。回放保存读时点、当时可见的事件 ID、实际采用的区间、原查询和明确条件。
 
-启用生成式补充查法时，在模型终端运行：
+使用百炼生成搜索词时，在项目根目录的 `.env` 中设置 `SEARCH_CONTEXT=rewrite` 和 `DASHSCOPE_API_KEY`，然后启动平台。
+
+```sh
+uv run --locked --env-file .env uvicorn short_video_platform.app:app --host 127.0.0.1 --port 8000
+```
+
+平台通过百炼的 OpenAI 兼容接口调用 `qwen3.8-flash`，发送原问题、视频标题和已观看片段的字幕与动作描述。百炼默认使用北京接入地址，可通过 `DASHSCOPE_BASE_URL` 指定以 `/compatible-mode/v1` 结尾的业务空间地址。改写默认超时 4 秒，可用 `SEARCH_REWRITE_TIMEOUT_SECONDS` 调整。超时、接口失败或缺少依据时，按原查询和可用来源继续检索。回放记录采用的改写、模型或降级原因。 [百炼模型说明](https://help.aliyun.com/zh/model-studio/qwen3-8-flash)
+
+使用本机模型时，在模型终端运行：
 
 ```sh
 uv run --locked --extra search-models python -m short_video_platform search-prepare-models --rewrite
@@ -59,7 +67,7 @@ uv run --locked --extra search-models uvicorn short_video_platform.search.model_
   --factory --host 127.0.0.1 --port 58081
 ```
 
-平台进程用 `SEARCH_CONTEXT=rewrite` 和 `SEARCH_REWRITE_URL=http://127.0.0.1:58081` 启用改写。首个请求会加载权重。可用 `SEARCH_REWRITE_TIMEOUT_SECONDS` 调整时限，默认 1.5 秒。改写只补充能由原查询和已观看证据支持的词。超时、未配置或缺少依据时，按可用的原查询和来源继续检索。已明确换题的查询直接使用新问题。
+平台进程用 `SEARCH_CONTEXT=rewrite` 和 `SEARCH_REWRITE_URL=http://127.0.0.1:58081` 启用本机改写。设置 `SEARCH_REWRITE_URL` 时优先使用本机服务。首个请求会加载权重，默认超时 1.5 秒。生成式改写只补充能由原查询和已观看证据支持的词。已明确换题的查询直接使用新问题。
 
 ## 浏览器复现
 

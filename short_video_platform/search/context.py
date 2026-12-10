@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from .content import Segment
-from .models import ModelUnavailable, model_request
+from .models import ModelUnavailable, bailian_rewrite, model_request
 from .query import prepare
 
 
@@ -115,15 +115,21 @@ def extend_plan(conn, plan, source):
     plan = replace(plan, retrieval=verification, verification=verification, context=context)
     if mode == "source":
         return plan
+
     url = os.environ.get("SEARCH_REWRITE_URL")
-    if not url:
+    api_key = os.environ.get("DASHSCOPE_API_KEY")
+    if not (url or api_key):
         return replace(plan, rewrite={"status": "fallback", "reason": "rewrite_not_configured"})
+    payload = {
+        "query": plan.original, "title": context["title"][:400],
+        "transcript": evidence["transcript"][:1000], "action": evidence["action"][:1000],
+    }
+    timeout = float(os.environ.get("SEARCH_REWRITE_TIMEOUT_SECONDS", "1.5" if url else "4"))
     try:
-        generated = model_request("/rewrite", {
-            "query": plan.original, "title": context["title"][:400],
-            "transcript": context["evidence"]["transcript"][:1000],
-            "action": context["evidence"]["action"][:1000],
-        }, timeout=float(os.environ.get("SEARCH_REWRITE_TIMEOUT_SECONDS", "1.5")), url=url)
+        if url:
+            generated = model_request("/rewrite", payload, timeout=timeout, url=url)
+        else:
+            generated = bailian_rewrite(payload, api_key=api_key, timeout=timeout)
     except ModelUnavailable as exc:
         return replace(plan, rewrite={"status": "fallback", "reason": str(exc)})
 
