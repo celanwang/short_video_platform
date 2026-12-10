@@ -131,8 +131,7 @@ async function loadFeed({restore = null, source = null, settle = false} = {}) {
     if (version !== generation) return;
     const current = playback.entry;
     if (current) {
-      queue = queue.concat(response.items.filter(item =>
-        item.video_id !== current.video_id || item.ad?.creative_id !== current.ad?.creative_id));
+      queue = queue.concat(response.items.filter(item => item.video_id !== current.video_id));
     } else {
       queue = response.items;
       index = 0;

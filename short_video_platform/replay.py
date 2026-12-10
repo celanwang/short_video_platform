@@ -1,9 +1,10 @@
 """Read saved decisions and separately report feedback that arrived later."""
 
 from .db import connect
+from .mixing import compare_pages
 
 
-def replay(request_id):
+def replay(request_id, *, compare=False):
     with connect() as conn:
         saved = conn.execute(
             """
@@ -20,7 +21,7 @@ def replay(request_id):
                 FROM search_failures WHERE id = %s
                 """, (request_id,)).fetchone()
             if failed:
-                return {**failed, "items": [], "source_request_id": None, "late_rewatch_events": []}
+                return {**failed, "items": [], "source_request_id": None, "late_rewatch_events": [], "ledger": []}
             raise LookupError(f"Unknown request_id: {request_id}")
 
         session = saved.pop("session_id")
@@ -39,6 +40,18 @@ def replay(request_id):
         else:
             late = legacy_late_rewatch(conn, saved, feedback)
 
+        saved["ledger"] = conn.execute("""
+            SELECT a.*, a.request_id || ':' || a.position AS entry_id,
+                   impression.occurred_at AS impression_occurred_at,
+                   click.occurred_at AS click_occurred_at, click.received_at AS click_received_at
+            FROM ad_ledger a
+            LEFT JOIN player_events impression ON impression.id = a.exposure_event_id
+            LEFT JOIN player_events click ON click.id = a.billing_event_id
+            WHERE a.request_id = %s ORDER BY a.position
+            """, (request_id,)).fetchall()
+
+    if compare:
+        saved["strategy_comparison"] = compare_strategies(decision)
     for item in saved["items"]:
         if "ad" in item:
             item["ad"].pop("token", None)
@@ -68,3 +81,38 @@ def legacy_late_rewatch(conn, saved, feedback):
                 "visible_ids": feedback["visible_rewatch_event_ids"] if feedback else [],
             },
     ).fetchall()
+
+
+def compare_strategies(decision):
+    mix = decision.get("mixing")
+    if mix is None:
+        return None
+    inputs = mix["inputs"]
+    opening = {}
+    for candidate in decision["advertising"]["candidates"]:
+        if "account" not in candidate:
+            continue
+        campaign = candidate["campaign"]
+        opening[campaign["campaign_id"]] = {
+            "budget_cents": campaign["budget_cents"], **candidate["account"],
+        }
+    quote = mix.get("reservation")
+    if quote:
+        opening[quote["campaign_id"]].update(quote["account_before"])
+
+    scored = compare_pages(inputs, mix.get("reservation_failures"))
+    strategies = {"page_value": scored["selected"], "all_natural": scored["natural"]}
+    comparisons = {}
+    for name, page in strategies.items():
+        account = {campaign_id: starting.copy() for campaign_id, starting in opening.items()}
+        campaign_id = page["campaign_id"]
+        debit = 0
+        if campaign_id in account:
+            placement = next(ad for ad in inputs["paid"] if ad["campaign_id"] == campaign_id)
+            debit = placement["bid_cents"]
+            account[campaign_id]["active_reserved_cents"] += debit
+            account[campaign_id]["available_cents"] -= debit
+            account[campaign_id]["pending_count"] += 1
+        comparisons[name] = {"page": page, "simulated_reservation_cents": debit, "account_after": account}
+
+    return {"opening_account": opening, "strategies": comparisons}

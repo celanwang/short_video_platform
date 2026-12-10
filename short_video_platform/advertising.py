@@ -19,14 +19,18 @@ VERSION = "local-campaigns-v1"
 SPONSOR_NAME = "山径营地装备包"
 SPONSOR_PRICE_CENTS = 19900
 SPONSOR_PRICE_SOURCE = "/sponsor#sample-price"
-REFUSAL = re.compile(r"(?:不(?:要|想看|看|接受)|别(?:给我)?|拒绝|不要给我)(?:任何|商业)?(?:广告|带货|推广)|无广告")
+REFUSAL = re.compile(
+    r"(?:不(?:要|想|接受|看)|别|拒绝)(?:给我)?(?:看|推荐|推送|投放|有)?(?:任何|商业)?(?:广告|带货|推广)|无广告"
+)
 PROCEDURES = (
-    re.compile(r"固定|绑紧|拉紧|挂(?:上|到)|系(?:上|紧)"),
+    re.compile(r"固定|绑紧|拉紧|挂(?:上|到|在)|系(?:上|紧)"),
     re.compile(r"收纳|装进|打包"),
     re.compile(r"搭(?:建|起|帐|外帐)|撑(?:起|开|外帐)"),
     re.compile(r"敲(?:入|进)|打(?:入|进)"),
 )
-ACTION_OBJECTS = ("营绳", "拉绳", "地钉", "外帐", "内帐", "装备包", "收纳箱")
+ACTION_OBJECTS = {"营绳": ("营绳", "拉绳", "风绳"), "地钉": ("地钉", "营钉"),
+                  "外帐": ("外帐",), "内帐": ("内帐",),
+                  "装备包": ("装备包",), "收纳箱": ("收纳箱",)}
 PRICE_PREFIX = re.compile(r"^(?:(?:请问|我想知道|帮我查一下|这个|这套|这款|该款|同款|的)\s*)*")
 PRICE_SUBJECT = re.compile(r"(?:多少钱|什么价|卖多少|价格|售价|价钱)")
 
@@ -78,6 +82,10 @@ def words_in(words, text):
     return sorted({word for word in words if word.casefold() in text.casefold()})
 
 
+def action_objects(text):
+    return {name for name, synonyms in ACTION_OBJECTS.items() if words_in(synonyms, text)}
+
+
 def evidence_for(plan, query_plan, campaign, video):
     names = [campaign["product_name"], *campaign["product_aliases"]]
     context = (query_plan or {}).get("context") or {}
@@ -109,17 +117,15 @@ def evidence_for(plan, query_plan, campaign, video):
 
     if plan.scope == "action":
         procedures = [pattern for pattern in PROCEDURES if pattern.search(plan.original)]
-        objects = words_in(ACTION_OBJECTS, plan.original)
-        objects = objects or words_in(ACTION_OBJECTS, watched_text)
+        objects = action_objects(plan.original) or action_objects(watched_text)
         for segment in segments:
-            shown = words_in(objects, f"{segment.transcript} {segment.action}")
             if procedures and all(pattern.search(segment.action) for pattern in procedures) and (
-                objects and set(shown) == set(objects)
+                objects and objects <= action_objects(segment.action)
             ) and supports_facts(plan, f"{segment.transcript} {segment.action}"):
                 return {"method": "documented_action", "segment_id": segment.id,
                         "start_ms": segment.start_ms, "end_ms": segment.end_ms,
                         "transcript": segment.transcript, "action": segment.action,
-                        "subjects": shown}, None
+                        "subjects": sorted(objects)}, None
         return None, "unverified_action"
 
     if plan.scope == "whole" or plan.facts:

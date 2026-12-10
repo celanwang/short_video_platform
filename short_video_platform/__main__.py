@@ -43,6 +43,8 @@ def main():
     evaluate.add_argument("--split", choices=("development", "holdout"))
     replay_command = commands.add_parser("replay", help="inspect a saved list decision")
     replay_command.add_argument("request_id")
+    replay_command.add_argument("--compare", action="store_true",
+                                help="recompute mixed and organic pages with isolated simulated reservations")
     args = parser.parse_args()
 
     if args.command == "init":
@@ -74,7 +76,7 @@ def main():
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         try:
-            decision = replay(args.request_id)
+            decision = replay(args.request_id, compare=args.compare)
         except LookupError as error:
             parser.exit(1, f"{error}\n")
         print(json.dumps(decision, ensure_ascii=False, indent=2,

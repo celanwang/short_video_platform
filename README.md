@@ -2,12 +2,12 @@
 
 Short video playback, search, recommendations, and ads.
 
-单机短视频平台，当前提供可播放的搜索结果和推荐流。浏览器用 HTML5 video 播放本地 MP4，FastAPI 提供列表和事件接口，PostgreSQL 保存视频、列表快照和播放事件。搜索和自然推荐使用单节点 Vespa，广告由本地规则提供。[视频搜索设计](https://q0kyes8lnt5.feishu.cn/wiki/CkJBwLE37iLRDikwNIzcTQfznIc) · [播放器设计](https://q0kyes8lnt5.feishu.cn/wiki/Ms3Qw6zqbiWigCk8aYqcNntdnXA) · [会话推荐设计](https://q0kyes8lnt5.feishu.cn/wiki/VCIRwAuGVi2GtEkiXeLcRW5Gn6e)
+单机短视频平台，当前提供可播放的搜索结果和推荐流。浏览器用 HTML5 video 播放本地 MP4，FastAPI 提供列表和事件接口，PostgreSQL 保存视频、列表快照和播放事件。搜索和自然推荐使用单节点 Vespa，广告在同一服务内独立召回、整页混排，并使用 PostgreSQL 模拟 CPC。[视频搜索设计](https://q0kyes8lnt5.feishu.cn/wiki/CkJBwLE37iLRDikwNIzcTQfznIc) · [播放器设计](https://q0kyes8lnt5.feishu.cn/wiki/Ms3Qw6zqbiWigCk8aYqcNntdnXA) · [会话推荐设计](https://q0kyes8lnt5.feishu.cn/wiki/VCIRwAuGVi2GtEkiXeLcRW5Gn6e) · [广告与混排设计](https://q0kyes8lnt5.feishu.cn/wiki/KWmDw77v4ioF0Fk5Ndkc8DTXnSh)
 
 ## 项目目录
 
 - `short_video_platform/player/` 包含浏览器播放器、待发事件队列及事件写入接口。
-- `short_video_platform/lists.py` 编排搜索与推荐列表，`recommendation.py` 读取反馈并生成自然队列，`decisions.py` 处理广告展示。
+- `short_video_platform/lists.py` 编排搜索与推荐列表，`recommendation.py` 读取反馈并生成自然队列，`advertising.py` 校验广告证据和资格，`mixing.py` 比较整页，`ad_ledger.py` 处理预留和结算。
 - `short_video_platform/search/` 包含索引、中文词法检索、证据校验和起播定位。
 - `catalog.py`、`db.py`、`schema.sql` 和 `replay.py` 管理素材、存储与请求回放，位于平台包根目录。
 - `tests/` 覆盖接口、数据库和真实浏览器交互。
@@ -25,7 +25,7 @@ uv run --locked python -m short_video_platform search-index
 uv run --locked uvicorn short_video_platform.app:app --host 127.0.0.1 --port 8000
 ```
 
-打开 [播放器](http://127.0.0.1:8000/)。`init` 初始化 PostgreSQL 表、写入种子数据，并用依赖内的 FFmpeg 生成四条可拖动的无声 MP4。媒体保存在 `var/media-v1/`。重复执行会复用已有媒体，并保留已经编辑的视频记录。服务端签名密钥默认也保存在 `var/`。
+打开 [播放器](http://127.0.0.1:8000/)。`init` 初始化 PostgreSQL 表、写入种子数据，并用依赖内的 FFmpeg 生成四条可拖动的无声 MP4。媒体保存在 `var/media-v1/`。重复执行会复用已有媒体、保留已编辑的视频和计划，并为旧库安装广告计划和账本表。服务端签名密钥默认也保存在 `var/`，旧列表重试和旧广告令牌继续使用原来的密钥。
 
 Docker Hub 无法连接时，可以在启动数据库前运行 `export POSTGRES_IMAGE=mirror.gcr.io/library/postgres:17-alpine`。默认数据库地址是 `postgresql://player:player@127.0.0.1:55432/video_player`。已有本地 PostgreSQL 实例时，可跳过 Compose 并在初始化、启动、测试和回放前设置 `DATABASE_URL`。如果调整 Compose 的 `POSTGRES_PORT`，请同步更新连接地址。
 
@@ -71,11 +71,11 @@ uv run --locked --extra search-models uvicorn short_video_platform.search.model_
 
 ## 浏览器复现
 
-1. 打开页面，推荐流从外帐教程 A 开始播放，下一条显示自然对比 C。此时 C 已开始预取。
-2. 输入 “雨天怎么搭外帐”，点击搜索，打开标有 `0:35` 的结果。教程 A 共 60 秒，从第 35 秒开始播放。
+1. 打开页面，推荐流从外帐教程 A 开始播放，下一条商品视频 B 以自然身份预取。
+2. 搜索“雨天怎么搭外帐”，打开标有 `0:35` 的结果。教程 A 共 60 秒，从第 35 秒开始播放。
 3. 播到约 `0:48` 时，把 **播放进度** 向后拖到 `0:35`，然后点 **返回推荐流**。原展示项和离开时的位置恢复，下一条按本次搜索和已确认观看重新排序。
-4. 点击 **下一条** 消费新队列。商品视频 B 的广告标识在标题上方，**查看商品** 打开本地落地页。播放器的播放、暂停和滑块照常可用。
-5. 搜索 “装备包” 可看到同一条商品视频的两种展示。带广告标识的结果在列表和播放页都显示标识，自然结果使用普通播放入口。
+4. 从原教程搜索“这套装备包多少钱”。在预算和频次允许时可看到与本地商品标价相符的 B。返回推荐流会恢复教程，混排作用在待播队列。滑到带广告标记的 B，实际曝光后点击 **查看商品**，可在该条的回放中查到 100 分结算。
+5. 搜索“装备包，不要带货”可查看 B 的自然展示。同一页同一视频只出现一次。
 
 进度条支持键盘调节。曝光要求当前视频在前台、至少 50% 可见且连续满足 1 秒，口径版本为 `visible-v1`。观看以整数毫秒记录。播放满 15 秒可分段上报，暂停、缓冲、切到后台、完全离开视口、拖动和切换时会结算当前区间。
 
@@ -156,7 +156,13 @@ REQUEST_ID='替换为响应中的 request_id'
 uv run --locked python -m short_video_platform replay "$REQUEST_ID"
 ```
 
-回放从数据库读取当时的 `items`、素材和排序版本、来源搜索、原词与已采用的改写、候选来源、分数贡献和过滤原因。自然顺序保存在 `decision.natural_order`，包含广告的实际展示顺序保存在 `items`。
+回放从数据库读取当时的 `items`、素材和排序版本、来源搜索、原词与已采用的改写、候选来源、分数贡献和过滤原因。自然顺序保存在 `decision.natural_order`。新列表在 `decision.mixing` 保存自然起播点和证据、页面得分和位置比较，在 `decision.advertising` 保存候选依据与资格。实际展示顺序在 `items`，预留、实际曝光、结算或释放记录在 `ledger`。
+
+```sh
+uv run --locked python -m short_video_platform replay "$REQUEST_ID" --compare
+```
+
+两种策略共享同一份冻结余额和打分输入，输出各自模拟预留后的账户快照。成交结果来自同请求的实际 `ledger`。
 
 `decision.feedback` 冻结同一条 PostgreSQL 查询实际看到的事件。已发生但查询时仍不可见的事件可在 `late_feedback_events` 中诊断，历史顺序保持原样。旧决策仍使用原有的 `late_rewatch_events` 字段。回放直接读取快照。
 
@@ -181,6 +187,26 @@ uv run --locked pytest -q -s tests/test_recommendation_replay.py
 - 展示项以原样 `entry_id` 关联保存的列表位置。客户端发送 `event_id`、`entry_id`、`type`、带时区的 `occurred_at`，并按类型提供 `from_ms`、`to_ms` 或 `ad_token`。一次事务写入整批。已保存的事件 ID 内容冲突返回 409，每个展示项只保存一次有效曝光。
 - 搜索返回自然项的起播点，回放记录素材版本、证据区间及文字、排名依据和索引版本。无证据时返回 200 和空列表，索引故障返回 503 与一个可回放的失败请求 ID，原键可以重试。
 - 推荐合并原词、已看动作和已采用的搜索改写三路 BM25 结果，再用可播放的基础候选补足。正常权重为原词 0.60、观看 0.30、基础 0.10。缺少信号时按请求归一化。同一动作的分段 watch 先合并覆盖，再计算回拖后实际再次播过的部分。改写只参与召回。当前、已曝光、下架或无法播放的素材从自然队列中排除。
-- 广告在自然排序之后混排。每个候选展示可选关联创意，有创意才签发广告令牌。令牌绑定会话、展示项、视频和创意。
+- 广告独立召回。搜索和搜后推荐分别使用自己的位置折扣，每页最多一条广告，严格超过自然页才投放。付费项的令牌绑定会话、展示项、视频、创意与计划。
+- 种子计划 `camp-kit-cpc` 初始预算 300 分，每次按 100 分预留 5 分钟。同一会话 30 分钟内最多两次有效曝光或仍在有效期内的未曝光占位。播放器上报有效曝光后，占位转为实际曝光。预留期内的有效点击按冻结出价结算。点击先到时会等待曝光确认。服务每 5 秒扫描并释放到期的未结算预留，下一次投放也会复核到期记录。经济金额都是整数分，商品标价与模拟点击出价独立。
 - 返回时事件发送窗口为 900 毫秒。超时后先用服务端已确认状态取推荐，浏览器保留原 ID 并自动重试。待发队列保存在同会话的当前浏览器标签页中，刷新页面可恢复。
 - 搜后刷新推荐失败时，播放器保留恢复后的视频与播放状态，并显示重试入口。新的待播列表成功加载后，切换和预取才恢复。
+
+
+## 广告与混排验收
+
+```sh
+uv run --locked pytest -q tests/test_advertising.py tests/test_lists.py tests/test_events.py
+uv run --locked pytest -q tests/test_mixing.py
+uv run --locked pytest -q tests/test_ad_ledger.py tests/test_browser.py
+uv run --locked pytest -q -s tests/test_ad_acceptance.py tests/test_replay.py
+uv run --locked pytest -q
+```
+
+验收使用真实 PostgreSQL、Vespa 和 Chromium。`test_mixing.py` 的三组 A/B/C 分数是固定策略样例。`test_ad_acceptance.py` 输出两入口的实际 HTTP 样本和一条结算回放。六组受控会话使用合成同款比价证据，返回流采样仅包括搜后请求。首条答案保留率以自然页有首条的请求为分母，并同时匹配视频与起播点。预留后曝光率和过期释放率以预留笔数为分母。P95 是本地串行列表请求的端到端耗时，按最近秩计算。
+
+配置百炼凭据后可单独验证真实 Qwen 改写及其补召回：
+
+```sh
+SEARCH_TEST_BAILIAN=1 SEARCH_CONTEXT=source uv run --locked --env-file .env pytest -q -k 'bailian and (grounded or live)'
+```

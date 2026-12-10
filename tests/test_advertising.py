@@ -1,5 +1,7 @@
 from contextlib import contextmanager
+import os
 
+from psycopg.types.json import Jsonb
 import pytest
 
 from short_video_platform.db import connect
@@ -84,12 +86,21 @@ def test_ad_recall_timeout_leaves_natural_search_available(client):
     assert replay(reply["request_id"])["decision"]["advertising"]["degradation"] == "recall_timeout"
 
 
-def test_grounded_rewrite_adds_paid_candidate_and_watch_counts_once(client, monkeypatch):
+@pytest.mark.parametrize("live", [
+    False,
+    pytest.param(True, marks=pytest.mark.skipif(os.environ.get("SEARCH_TEST_BAILIAN") != "1",
+                                                reason="optional live Bailian service")),
+], ids=["stub", "bailian"])
+def test_grounded_rewrite_adds_paid_candidate_and_watch_counts_once(client, monkeypatch, live):
     monkeypatch.setenv("SEARCH_CONTEXT", "rewrite")
-    monkeypatch.setenv("SEARCH_REWRITE_URL", "http://stub.invalid")
-    monkeypatch.setattr("short_video_platform.search.context.model_request", lambda *a, **kw: {
-        "query": "装备包", "version": "qwen-test",
-    })
+    if live:
+        assert os.environ.get("DASHSCOPE_API_KEY")
+        monkeypatch.delenv("SEARCH_REWRITE_URL", raising=False)
+    else:
+        monkeypatch.setenv("SEARCH_REWRITE_URL", "http://stub.invalid")
+        monkeypatch.setattr("short_video_platform.search.context.model_request", lambda *a, **kw: {
+            "query": "装备包", "version": "qwen-test",
+        })
     feed = post_list(client, "feed", "origin", {}).raise_for_status().json()
     origin = next(item for item in feed["items"] if item["video_id"] == "B")
     watch = event(origin, "watch", from_ms=0, to_ms=8000)
@@ -98,7 +109,12 @@ def test_grounded_rewrite_adds_paid_candidate_and_watch_counts_once(client, monk
     snapshot = replay(search["request_id"])["decision"]["advertising"]
     assert snapshot["query_plan"]["rewrite"]["status"] == "used"
     [candidate] = snapshot["candidates"]
-    assert candidate["channels"] == {"original": [], "rewrite": ["装备包"], "watch": []}
+    assert candidate["channels"]["original"] == candidate["channels"]["watch"] == []
+    assert candidate["channels"]["rewrite"]
+    assert candidate["filter"] is None
+    if live:
+        assert snapshot["query_plan"]["rewrite"]["provider"] == "dashscope"
+        print("Paid recall from Bailian", candidate["channels"]["rewrite"])
     assert candidate["evidence"]["method"] == "documented_action"
     assert candidate["evidence"]["segment_id"] == "pack"
     follow = post_list(client, "feed", "resume", {"source_request_id": search["request_id"]}).raise_for_status().json()
@@ -108,3 +124,34 @@ def test_grounded_rewrite_adds_paid_candidate_and_watch_counts_once(client, monk
     assert seen["video_id"] == "B" and seen["covered_ms"] == 10000
     assert watch["event_id"] in seen["event_ids"]
     assert len(seen["event_ids"]) == 2
+
+
+@pytest.mark.parametrize("visible,media,expected_filter", [
+    (False, "B.mp4", "hidden"),
+    (True, "does-not-exist.mp4", "media_unavailable"),
+    (True, "B.mp4", None),
+])
+def test_paid_material_validates_action_and_preserves_verified_start(client, visible, media, expected_filter):
+    video = "paid-action-fixture"
+    with connect() as conn:
+        conn.execute("""
+            INSERT INTO videos (id, title, media_key, duration_ms, is_visible, segments)
+            VALUES (%s, '山径营地装备包', %s, 15000, %s, %s)
+            """, (video, media, visible, Jsonb([
+                {"id": "attach-rope", "start_ms": 6000, "end_ms": 12000,
+                 "text": "固定风绳", "action": "把风绳挂到地钉并拉紧"},
+            ])))
+    try:
+        with campaign_change("video_id = 'paid-action-fixture'", "video_id = 'B'"):
+            reply = fetch(client, "action-proof", "营绳怎么固定")
+        [candidate] = replay(reply["request_id"])["decision"]["advertising"]["candidates"]
+        assert candidate["filter"] == expected_filter
+        paid = [item for item in reply["items"] if item.get("ad")]
+        if expected_filter is None:
+            assert candidate["evidence"]["segment_id"] == "attach-rope"
+            assert [(item["video_id"], item["start_ms"]) for item in paid] == [(video, 6000)]
+        else:
+            assert paid == []
+    finally:
+        with connect() as conn:
+            conn.execute("DELETE FROM videos WHERE id = %s", (video,))

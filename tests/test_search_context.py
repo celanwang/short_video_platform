@@ -282,7 +282,7 @@ def test_real_generator_side_by_side(client, monkeypatch):
             result = search(client, f"real-{mode}-{label}", query, entry)
             elapsed = round((perf_counter() - start) * 1000, 1)
             plan = replay(result["request_id"])["decision"]["query_plan"]
-            seen = [(row["video_id"], row["start_ms"]) for row in result["items"]]
+            seen = [(row["video_id"], row["start_ms"]) for row in result["items"] if not row.get("ad")]
             print(mode, label, elapsed, seen, plan["rewrite"])
             assert seen[:1] == ([("D", 4000)] if label == "explicit" or (
                 label == "follow-up" and mode != "off"

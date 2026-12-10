@@ -134,12 +134,13 @@ def test_two_clicks_with_distinct_ids_settle_one_entry_once(client):
 def test_click_before_impression_is_pending_then_billed_at_frozen_first_price(client):
     reply, item = ad_entry(client)
     request_id = reply["request_id"]
-    first_click = click(item)
+    now = datetime.now(timezone.utc)
+    first_click = click(item, occurred_at=now.isoformat())
     assert send(client, first_click).status_code == 204
     assert ledger(request_id)["state"] == "reserved"
     assert balances() == (200, 100, 0)
     with campaign_change("bid_cents = 180", "bid_cents = 100"):
-        impression = event(item, "impression")
+        impression = event(item, "impression", occurred_at=(now + timedelta(milliseconds=1)).isoformat())
         assert send(client, impression).status_code == 204
     assert ledger(request_id)["billing_event_id"] == first_click["event_id"]
     assert balances() == (200, 0, 100)

@@ -90,7 +90,7 @@ def reconcile_ad_events(conn, paid_entries):
 def apply_events(conn, reservation):
     entry = (reservation["request_id"], reservation["position"])
     impression = conn.execute("""
-        SELECT id, received_at, occurred_at FROM player_events
+        SELECT id, received_at FROM player_events
         WHERE request_id = %s AND position = %s AND type = 'impression'
         """, entry).fetchone()
     if impression and reservation["exposure_event_id"] is None:
@@ -112,9 +112,9 @@ def apply_events(conn, reservation):
     click = conn.execute("""
         SELECT id FROM player_events
         WHERE request_id = %s AND position = %s AND type = 'ad_click'
-              AND received_at >= %s AND received_at < %s AND occurred_at >= %s
+              AND received_at >= %s AND received_at < %s
         ORDER BY received_at, id LIMIT 1
-        """, (*entry, reservation["reserved_at"], reservation["expires_at"], impression["occurred_at"])).fetchone()
+        """, (*entry, reservation["reserved_at"], reservation["expires_at"])).fetchone()
     if click:
         conn.execute("""
             UPDATE ad_ledger SET state = 'settled', closed_at = %s, billing_event_id = %s

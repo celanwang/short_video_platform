@@ -185,6 +185,8 @@ def test_camping_journey_and_ad_click(base_url, page):
     before = wait_rows(page, search_id, lambda rows: any(r["type"] == "impression" for r in rows))
     assert all(row["type"] != "seek" for row in before)
     rewatch(page)
+    page.get_by_role("button", name="暂停").click()
+    wait_rows(page, search_id, lambda rows: any(row["type"] == "seek" for row in rows))
     refreshed = return_to_feed(page, search)
 
     expect(page.locator("#next-title")).to_have_text(refreshed["items"][0]["title"])
@@ -207,7 +209,9 @@ def test_camping_journey_and_ad_click(base_url, page):
     assert decided["decision"]["rule"] == "session_content"
     feedback = decided["decision"]["feedback"]
     assert seek["id"] in feedback["visible_event_ids"]
-    assert feedback["actions"][0]["rewatch_ms"] < 200
+    ordered = sorted(rows, key=lambda row: (row["occurred_at"], row["received_at"], row["id"]))
+    _, rewatched = watch_intervals(ordered)
+    assert feedback["actions"][0]["rewatch_ms"] == overlap(rewatched, 35000, 48000)
     assert "C" in decided["decision"]["natural_order"]
     assert "C" not in feedback["seen_video_ids"]
     assert all("ad" not in item for item in decided["items"])
@@ -242,12 +246,19 @@ def test_camping_journey_and_ad_click(base_url, page):
     page.get_by_role("button", name="播放").click()
     wait_rows(page, refreshed["request_id"],
               lambda rows: any(r["position"] == ad_position and r["type"] == "ended" for r in rows))
+    wait_rows(page, refreshed["request_id"],
+              lambda rows: any(row["position"] == ad_position and row["type"] == "impression" for row in rows))
     with page.expect_popup() as landing:
         page.get_by_role("link", name="查看商品 ↗").click()
     expect(landing.value.get_by_role("heading")).to_have_text("山径营地装备包")
     rows = wait_rows(page, refreshed["request_id"], lambda rows: any(r["type"] == "ad_click" for r in rows))
     [click] = [row for row in rows if row["type"] == "ad_click"]
     assert click["position"] == ad_position
+    [payment] = replay_cli(refreshed["request_id"])["ledger"]
+    assert payment["state"] == "settled" and payment["amount_cents"] == 100
+    assert payment["billing_event_id"] == click["id"]
+    print(f"Chromium CPC settled: {refreshed['request_id']} position {ad_position}, "
+          f"{payment['amount_cents']} cents ({payment['billing_event_id']})")
 
 
 def test_paid_feed_prefetch_then_exit_releases_without_an_impression(base_url, page, monkeypatch):
