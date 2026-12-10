@@ -16,11 +16,11 @@ from .catalog import media_dir
 from .decisions import Candidate
 from .player.watch import merge
 from .search.content import Segment
-from .search.price import is_price_reference, match_price, price_subject_from_query
+from .search.price import match_price
 from .search.query import prepare, supports_facts
 
 
-VERSION = "local-campaigns-v2"
+VERSION = "local-campaigns-v3"
 REFUSAL = re.compile(
     r"(?:不(?:要|想|接受|看)|别|拒绝)(?:给我)?(?:看|推荐|推送|投放|有)?(?:任何|商业)?(?:广告|带货|推广)|无广告"
 )
@@ -111,21 +111,42 @@ def verify_offer(campaign, product, video):
     }, None
 
 
-def evidence_for(plan, query_plan, names, video, context_bound):
+def price_intent_for(plan, query_plan):
+    if "price" not in plan.facts:
+        return None
+    if plan.price_subject:
+        return {"subject": plan.price_subject, "source": "query"}
+
+    snapshot = query_plan or {}
+    context = snapshot.get("context") or {}
+    watch = context.get("watch") or {}
+    evidence = context.get("evidence") or {}
+    intent = {"subject": None, "source": None}
+    if context.get("status") == "used" and watch.get("event_id") and evidence.get("segment_id"):
+        # The shared search resolver has already examined the confirmed clip. On a feed
+        # return this is the frozen source search, even if more events have since arrived.
+        subject = snapshot.get("price_subject") if snapshot.get("price_subject_source") == "watch" else None
+        intent.update(subject=subject, source="watch" if subject else None,
+                      source_entry_id=context["source_entry_id"], watch_event_id=watch["event_id"],
+                      segment_id=evidence["segment_id"])
+    return intent
+
+
+def evidence_for(plan, query_plan, names, video, price_intent):
+    if price_intent is not None:
+        subject = price_intent["subject"]
+        if not subject:
+            return None, "price_subject_unresolved"
+        if product_name_key(subject) not in names:
+            return None, "unverified_product"
+        if set(plan.facts) != {"price"}:
+            return None, "unverified_price"
+        return {"method": "product_price", "matched_subject": subject, "start_ms": 0}, None
+
     context = (query_plan or {}).get("context") or {}
     watched = context.get("evidence") if context.get("status") == "used" else None
     watched_text = f"{watched['transcript']} {watched['action']}" if watched else ""
     title = video["title"]
-    if "price" in plan.facts:
-        subject = price_subject_from_query(plan.original)
-        anchored = (subject is not None and product_name_key(subject) in names) or (
-            is_price_reference(plan.original) and watched and context_bound
-        )
-        if not anchored:
-            return None, "unverified_product"
-        if set(plan.facts) != {"price"}:
-            return None, "unverified_price"
-        return {"method": "product_price", "matched_subject": subject or "", "start_ms": 0}, None
 
     if plan.scope == "action":
         procedures = [pattern for pattern in PROCEDURES if pattern.search(plan.original)]
@@ -154,8 +175,11 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
     context = (query_plan or {}).get("context") or {}
     rewrite = (query_plan or {}).get("rewrite") or {}
     watched = distinct_watches(query_plan, feedback)
+    price_intent = price_intent_for(plan, query_plan)
     inputs = {"version": VERSION, "source": source, "query_plan": query_plan,
               "watched_actions": watched, "candidates": []}
+    if price_intent is not None:
+        inputs["price_intent"] = price_intent
     try:
         with conn.transaction():
             timeout = conn.execute("SHOW statement_timeout").fetchone()["statement_timeout"]
@@ -163,7 +187,7 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
             products = {row["product_id"]: row for row in conn.execute("SELECT * FROM ad_products")}
             rows = conn.execute("""
                 SELECT c.*, to_jsonb(v) AS material, statement_timestamp() AS checked_at,
-                       m.video_id IS NOT NULL AS material_bound, origin.video_id IS NOT NULL AS context_bound
+                       m.video_id IS NOT NULL AS material_bound, origin.video_id IS NOT NULL AS watched_video_bound
                 FROM ad_campaigns c JOIN videos v ON v.id = c.video_id
                 LEFT JOIN ad_product_media m ON (m.product_id, m.video_id) = (c.product_id, c.video_id)
                 LEFT JOIN ad_product_media origin ON (origin.product_id, origin.video_id) = (c.product_id, %s)
@@ -183,7 +207,7 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
         video = campaign.pop("material")
         checked_at = campaign.pop("checked_at")
         material_bound = campaign.pop("material_bound")
-        context_bound = campaign.pop("context_bound")
+        watched_video_bound = campaign.pop("watched_video_bound")
         video_id = campaign["video_id"]
         videos[video_id] = video
         campaign_id, product_id = campaign["campaign_id"], campaign["product_id"]
@@ -195,9 +219,10 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
             "rewrite": words_in(targets, rewrite.get("query", "")) if rewrite.get("status") == "used" else [],
             "watch": words_in(targets, watched_text) if scene == "feed" else [],
         }
-        evidence, unverified = evidence_for(plan, query_plan, names[product_id], video, context_bound)
+        evidence, unverified = evidence_for(plan, query_plan, names[product_id], video, price_intent)
         if evidence and evidence["method"] == "product_price" and not channels["original"] and product:
             channels["product_reference"] = [product["name"]]
+        recalled = any(channels.values())
         reason = next((reason for reason in (
             "ad_refused" if refused else None,
             "campaign_removed" if account is None else None,
@@ -205,8 +230,8 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
             "duration_limit" if plan.max_duration_ms is not None and video["duration_ms"] > plan.max_duration_ms else None,
             "current_video" if video_id == (source or {}).get("current_video_id") else None,
             "already_exposed" if video_id in (feedback or {}).get("seen_video_ids", []) else None,
-            "not_recalled" if not any(channels.values()) else None,
-            unverified,
+            unverified if price_intent is not None or recalled else None,
+            "not_recalled" if not recalled else None,
         ) if reason is not None), None)
         if reason is None:
             offer, reason = verify_offer(campaign, product, video)
@@ -225,6 +250,8 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
         }
         if account is not None:
             snapshot["account"] = account_snapshot(campaign, account)
+        if price_intent and "watch_event_id" in price_intent:
+            snapshot["watched_video_bound"] = watched_video_bound
         inputs["candidates"].append(snapshot)
         if reason is None:
             eligible.append(Candidate(video_id, evidence["start_ms"], evidence, frozen))
