@@ -65,6 +65,18 @@ class QueryPlan:
     specification_subject: str | None = None
     specification_reference: bool = False
 
+    @classmethod
+    def from_snapshot(cls, saved):
+        return cls(
+            original=saved["original"], retrieval=saved["retrieval"], facts=tuple(saved["facts"]),
+            max_duration_ms=saved["max_duration_ms"], scope=saved["scope"],
+            content_type=saved["content_type"], verification=saved["verification"],
+            context=saved["context"], rewrite=saved["rewrite"],
+            price_subject=saved.get("price_subject"), price_subject_source=saved.get("price_subject_source"),
+            # The snapshot already contains the resolved specification subject.
+            specification_subject=saved.get("specification_subject"),
+        )
+
     def snapshot(self):
         return {
             "original": self.original, "retrieval": self.retrieval,

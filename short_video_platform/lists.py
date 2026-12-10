@@ -17,7 +17,7 @@ from .identity import session_id
 from .mixing import compare_pages, mixing_inputs, selected_candidates
 from .recommendation import recommend
 from .search.context import extend_plan
-from .search.query import prepare
+from .search.query import QueryPlan, prepare
 from .search.service import search_catalog
 from .search.vespa_client import IndexUnavailable
 from .settings import EXPOSURE_POLICY
@@ -143,13 +143,39 @@ def queued_through(page, position):
     return list(dict.fromkeys([*prior, *(item["video_id"] for item in page["items"][:position])]))
 
 
-def decision_for(conn, session, scene, query, source_entry, source_request, previous_feed):
-    if scene == "search":
+def decide_search(conn, session, key, request_id, query, source_entry):
+    failed = conn.execute("""
+        SELECT query, source_entry_id, decision -> 'query_plan' AS query_plan
+        FROM search_failures
+        WHERE session_id = %s AND idempotency_key = %s
+        ORDER BY created_at DESC, id DESC LIMIT 1
+        """, (session, key)).fetchone()
+    if failed:
+        if (query, source_entry) != (failed["query"], failed["source_entry_id"]):
+            raise HTTPException(409, "Idempotency-Key already used with different content")
+        plan = QueryPlan.from_snapshot(failed["query_plan"])
+    else:
         source = find_entry(conn, session, source_entry) if source_entry else None
         plan = extend_plan(conn, prepare(query), source)
+    query_plan = plan.snapshot()
+    try:
         videos, choices, decision = search_catalog(conn, plan)
-        return videos, choices, decision, plan.snapshot()
+    except IndexUnavailable as exc:
+        conn.execute("""
+            INSERT INTO search_failures (id, session_id, idempotency_key, query, source_entry_id, decision)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """, (request_id, session, key, query, source_entry, Jsonb({
+                "status": "index_unavailable", "query_plan": query_plan, "reason": str(exc),
+            })))
+        conn.commit()
+        raise HTTPException(
+            503, {"code": "search_unavailable", "request_id": request_id},
+            headers={"Retry-After": "1"},
+        ) from exc
+    return videos, choices, decision, query_plan
 
+
+def decide_feed(conn, session, source_request, previous_feed):
     videos = {row["id"]: row for row in conn.execute("SELECT * FROM videos ORDER BY id")}
     source = None
     current_video = None
@@ -205,23 +231,12 @@ def get_list(session, scene, key, *, query=None, source_entry=None, source_reque
             source_request = previous_feed["source_request_id"]
 
         request_id = uuid4().hex
-        try:
-            videos, choices, decision, query_plan = decision_for(
-                conn, session, scene, query, source_entry, source_request, previous_feed,
+        if scene == "search":
+            videos, choices, decision, query_plan = decide_search(
+                conn, session, key, request_id, query, source_entry,
             )
-        except IndexUnavailable as exc:
-            conn.execute("""
-                INSERT INTO search_failures (id, query, source_entry_id, decision)
-                VALUES (%s, %s, %s, %s)
-                """, (request_id, query, source_entry, Jsonb({
-                    "status": "index_unavailable", "query_plan": prepare(query).snapshot(),
-                    "reason": str(exc),
-                })))
-            conn.commit()
-            raise HTTPException(
-                503, {"code": "search_unavailable", "request_id": request_id},
-                headers={"Retry-After": "1"},
-            ) from exc
+        else:
+            videos, choices, decision, query_plan = decide_feed(conn, session, source_request, previous_feed)
         paid_videos, paid, recall = recall_campaigns(
             conn, session, scene, decision.get("source") or (
                 {"source_entry_id": source_entry} if source_entry else None

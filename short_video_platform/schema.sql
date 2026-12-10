@@ -115,7 +115,7 @@ CREATE TABLE IF NOT EXISTS search_indexes (
     fingerprint text NOT NULL
 );
 
--- Failed attempts have a replay ID without consuming a successful list's idempotency key.
+-- Failed attempts have their own replay IDs. Retries can reuse the saved search plan.
 CREATE TABLE IF NOT EXISTS search_failures (
     id text PRIMARY KEY,
     query text NOT NULL,
@@ -123,6 +123,12 @@ CREATE TABLE IF NOT EXISTS search_failures (
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     decision jsonb NOT NULL
 );
+
+ALTER TABLE search_failures ADD COLUMN IF NOT EXISTS session_id text;
+ALTER TABLE search_failures ADD COLUMN IF NOT EXISTS idempotency_key text;
+CREATE INDEX IF NOT EXISTS search_failures_retry_idx
+    ON search_failures (session_id, idempotency_key, created_at DESC)
+    WHERE idempotency_key IS NOT NULL;
 
 ALTER TABLE search_indexes ADD COLUMN IF NOT EXISTS embedding_version text;
 ALTER TABLE search_indexes ADD COLUMN IF NOT EXISTS index_format text NOT NULL DEFAULT 'camp-search-v1';
