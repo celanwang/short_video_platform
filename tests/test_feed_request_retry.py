@@ -133,3 +133,98 @@ def test_return_retry_delivers_the_original_paid_entry(base_url, page, extra_fee
         print("FEED_RETRY " + json.dumps({"attempts": len(attempts) - 1, "request_id": request_id,
                                        "entry_id": paid["entry_id"], "continuation_parent": successor["previous_feed_request_id"],
                                        "ledger_rows": 1, "reservation_cents": 100, "settled_cents": 100}))
+
+
+def test_first_feed_retries_same_page_and_reload_starts_a_new_request(base_url, page):
+    attempts = fetch_with_lost_replies(page, 2)
+    page.goto(base_url)
+    expect(page.locator("#refresh")).to_be_visible()
+    expect(page.locator("#stage")).to_have_attribute("data-entry-id", "")
+    expect(page.locator("#next")).to_be_disabled()
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    with page.expect_response(successful_feed) as recovered:
+        page.locator("#refresh").click()
+    first = recovered.value.json()
+    assert attempts == [(attempts[0][0], {}, first)] * 3
+    expect_entry(page, first["items"][0])
+    expect(page.locator("#next-title")).to_have_attribute("data-entry-id", first["items"][1]["entry_id"])
+
+    with page.expect_response(successful_feed) as reloaded:
+        page.reload()
+    second = reloaded.value.json()
+    assert len(attempts) == 4 and attempts[-1][1:] == ({}, second)
+    assert attempts[-1][0] != attempts[0][0] and second["request_id"] != first["request_id"]
+    expect_entry(page, second["items"][0])
+
+
+@pytest.mark.parametrize("search_fails", [False, True], ids=["new-search", "search-and-return-fail"])
+def test_new_search_supersedes_pending_return_retry(base_url, page, search_fails):
+    initial = initial_feed(page, base_url)
+    original = initial["items"][0]
+    wait_position(page, 0.3, 2)
+    page.locator("#play").click()
+    position = page.locator("video").evaluate("v => v.currentTime")
+    old_search = open_search(page)
+    old_body = {"source_request_id": old_search["request_id"]}
+    old_keys, next_attempts, held = [], [], []
+
+    def handle_feed(route):
+        request = route.request
+        body, key = request.post_data_json, request.headers["idempotency-key"]
+        if body == old_body:
+            old_keys.append(key)
+            response = route.fetch()
+            assert response.ok
+            if len(old_keys) <= 2:
+                route.abort("timedout")
+            else:
+                held.append((route, response))
+        else:
+            next_attempts.append((key, body))
+            if search_fails and len(next_attempts) <= 2:
+                route.fulfill(status=503)
+            else:
+                route.continue_()
+
+    page.route("**/feed", handle_feed)
+    page.locator("#back").click()
+    expect(page.locator("#refresh")).to_be_visible()
+    with page.expect_request(lambda r: r.url.endswith("/feed") and r.post_data_json == old_body):
+        page.locator("#refresh").click()
+    expect(page.locator("#next-title")).to_have_text("正在更新…")
+
+    if search_fails:
+        page.route("**/search", lambda route: route.fulfill(status=503))
+        page.locator("#query").fill("地钉怎么固定")
+        page.get_by_role("button", name="搜索", exact=True).click()
+        expect(page.locator("#status")).to_have_text("搜索失败，请重试。")
+        expected_body = {}
+        page.locator("#back").click()
+        expect(page.locator("#refresh")).to_be_visible()
+        expect_entry(page, original)
+        wait_position(page, position - 0.08, position + 0.08)
+        button = page.locator("#refresh")
+    else:
+        new_search = open_search(page, "地钉怎么固定")
+        expected_body = {"source_request_id": new_search["request_id"]}
+        button = page.locator("#back")
+    with page.expect_response(successful_feed) as returned:
+        button.click()
+    refreshed = returned.value.json()
+    assert old_keys == [old_keys[0]] * 3
+    assert next_attempts == [(next_attempts[0][0], expected_body)] * (3 if search_fails else 1)
+    assert next_attempts[0][0] != old_keys[0]
+
+    [(stale_route, stale_response)] = held
+    assert stale_response.json()["request_id"] != refreshed["request_id"]
+    with page.expect_response(lambda r: successful_feed(r) and r.request.post_data_json == old_body):
+        stale_route.fulfill(response=stale_response)
+    expect_entry(page, original)
+    wait_position(page, position - 0.08, position + 0.08)
+    assert page.locator("video").evaluate("v => v.paused")
+    next_item = next(item for item in refreshed["items"] if item["video_id"] != original["video_id"])
+    expect(page.locator("#next-title")).to_have_attribute("data-entry-id", next_item["entry_id"])
+    page.locator("#next").click()
+    expect_entry(page, next_item)
+    page.locator("#previous").click()
+    expect_entry(page, original)
