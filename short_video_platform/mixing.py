@@ -3,12 +3,14 @@
 from decimal import Decimal
 
 
-VERSION = "page-value-v1"
+VERSION = "page-value-v2"
 SCORE_MODEL = "local-evidence-v1"
 POSITIONS = {"search": (1, 2), "feed": (1, 2)}
 DISCOUNT = {"search": 0.85, "feed": 0.60}
 PAGE_SIZE = {"search": 12, "feed": 4}
 CLICK_VALUE_PER_CENT = 0.20
+# An extra tile consumes screen space or a swipe. Charge only when the page grows.
+EXTRA_SLOT_COST = 0.50
 AD_PROBABILITIES = {
     "product_price": (0.75, 0.11),
     "product_title": (0.62, 0.05),
@@ -55,6 +57,7 @@ def mixing_inputs(scene, natural, paid, decision):
         "version": VERSION, "score_model": SCORE_MODEL, "page_size": PAGE_SIZE[scene],
         "paid_positions": list(POSITIONS[scene]),
         "position_weights": [round(DISCOUNT[scene] ** i, 8) for i in range(PAGE_SIZE[scene])],
+        "extra_slot_cost": EXTRA_SLOT_COST,
         "natural": scored_natural, "paid": scored_ads,
     }
 
@@ -80,6 +83,7 @@ def compare_pages(inputs, blocked=None):
     weights = inputs["position_weights"]
     natural = inputs["natural"][:size]
     natural_score = page_score(natural, weights)
+    cost_per_slot = Decimal(str(inputs.get("extra_slot_cost", 0)))
     baseline = {"items": [identity(choice) for choice in natural], "score": float(natural_score),
                 "position": None, "campaign_id": None, "gain": 0.0}
     best, best_score = baseline, natural_score
@@ -94,7 +98,10 @@ def compare_pages(inputs, blocked=None):
                 options.append({"campaign_id": campaign_id, "position": position, "filter": "position_unavailable"})
                 continue
             ordered = [*remainder[:position - 1], ad, *remainder[position - 1:]][:size]
-            score = page_score(ordered, weights)
+            raw_score = page_score(ordered, weights)
+            added_slots = max(0, len(ordered) - len(natural))
+            display_cost = cost_per_slot * added_slots
+            score = raw_score - display_cost
             new_positions = {choice["video_id"]: i for i, choice in enumerate(ordered, 1)
                              if choice["campaign_id"] is None}
             option = {
@@ -107,9 +114,13 @@ def compare_pages(inputs, blocked=None):
                 "removed_natural": [vid for vid in old_positions if vid not in new_positions],
                 "filter": blocked.get(campaign_id) or (
                     "tied_natural" if score == natural_score else
+                    "below_append_cost" if score < natural_score < raw_score else
                     "below_natural" if score < natural_score else None
                 ),
             }
+            if "extra_slot_cost" in inputs:
+                option.update(added_slots=added_slots, extra_slot_cost=float(display_cost),
+                              raw_score=float(raw_score), raw_gain=float(raw_score - natural_score))
             options.append(option)
             if option["filter"] is None and score > best_score:
                 best, best_score = option, score
