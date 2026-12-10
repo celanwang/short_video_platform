@@ -42,7 +42,6 @@ def missing_tutorial(client, tmp_path):
             held.rename(path)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="search admits matches with absent media")
 def test_missing_media_is_replayed_separately_and_restored_without_reindex(client, monkeypatch, tmp_path):
     original = search(client, "media-before-loss")
     first, = original["items"]
@@ -113,7 +112,6 @@ def alternate_tutorial(client, monkeypatch):
         directory.rmdir()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="search does not skip the higher-ranked missing file")
 def test_search_preserves_the_next_playable_segments_start(client, alternate_tutorial, missing_tutorial):
     result = search(client, "media-fallback")
     assert [(item["video_id"], item["start_ms"]) for item in result["items"]] == [("alternate", 4000)]
@@ -124,7 +122,6 @@ def test_search_preserves_the_next_playable_segments_start(client, alternate_tut
     assert saved["items"][0]["evidence"]["end_ms"] == 12_000
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="search ignores media route path restrictions")
 @pytest.mark.parametrize(("replacement", "range_status"), [("directory", 404), ("outside_link", 404), ("empty", 416)])
 def test_search_does_not_offer_nonservable_paths(client, missing_tutorial, replacement, range_status):
     held, path = missing_tutorial

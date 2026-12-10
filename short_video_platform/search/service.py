@@ -1,5 +1,10 @@
 import os
+import stat
+from urllib.parse import unquote
 
+from starlette.staticfiles import StaticFiles
+
+from ..catalog import media_dir
 from ..decisions import Candidate
 from .content import Segment
 from .ranking import best_per_video, match_candidates, rank_matches
@@ -24,6 +29,21 @@ def valid_match(video, match, max_duration_ms):
     )
 
 
+def media_available(files, key):
+    # The key is appended to /media/ as-is. A URL delimiter or escape must
+    # not change which file the client will actually fetch.
+    if unquote(key) != key or any(character in key for character in "?#\\\t\r\n"):
+        return False
+    try:
+        path, info = files.lookup_path(os.path.normpath(key))
+        if info is None or not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            return False
+        with open(path, "rb") as stream:
+            return bool(stream.read(1))
+    except (OSError, ValueError):
+        return False
+
+
 def search_catalog(conn, plan):
     recalled = retrieve(conn, plan)
     matches = match_candidates(plan, recalled.hits, recalled.actual)
@@ -34,19 +54,26 @@ def search_catalog(conn, plan):
             SELECT * FROM videos WHERE is_visible AND id = ANY(%s::text[]) FOR SHARE
             """, (ids,))
     } if ids else {}
-    ranked = best_per_video(
+    eligible = best_per_video(
         match for match in ordered
         if valid_match(videos.get(match.hit["video_id"]), match, plan.max_duration_ms)
     )
-    choices = [
-        Candidate(match.hit["video_id"], match.start_ms, search_evidence={
+    files = StaticFiles(directory=media_dir(), check_dir=False)
+    unplayable = []
+    choices = []
+    for match in eligible:
+        video_id = match.hit["video_id"]
+        if not media_available(files, videos[video_id]["media_key"]):
+            unplayable.append(video_id)
+            continue
+        choices.append(Candidate(video_id, match.start_ms, search_evidence={
             **match.evidence, "search_id": match.hit["search_id"], "score": match.score,
-        })
-        for match in ranked
-    ]
+        }))
+    status = "ok" if choices else ("no_playable_candidates" if unplayable else "no_answer")
     return videos, choices, {
         "rule": {"lexical": "vespa-bm25", "vector": "vespa-vector", "hybrid": "vespa-rrf"}[recalled.actual],
-        "status": "ok" if choices else "no_answer",
+        "status": status,
+        "unplayable_video_ids": unplayable,
         "query_plan": plan.snapshot(), "index": recalled.index,
         "candidate_ids": [hit["search_id"] for hit in recalled.hits],
         "evidence_verification": "action",
