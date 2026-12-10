@@ -7,6 +7,7 @@ import unicodedata
 
 from psycopg.errors import QueryCanceled
 
+from . import ad_ledger
 from .catalog import media_dir
 from .decisions import Candidate
 from .player.watch import merge
@@ -139,19 +140,13 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
         with conn.transaction():
             timeout = conn.execute("SHOW statement_timeout").fetchone()["statement_timeout"]
             conn.execute("SET LOCAL statement_timeout = '400ms'")
-            campaigns = conn.execute("""
-                SELECT c.*, statement_timestamp() AS checked_at, (
-                    SELECT count(*) FROM result_lists l JOIN player_events e ON e.request_id = l.id
-                    WHERE l.session_id = %s AND e.type = 'impression'
-                        AND l.items->(e.position - 1)->'ad'->>'campaign_id' = c.campaign_id
-                        AND e.received_at > statement_timestamp() -
-                            make_interval(secs => c.frequency_window_seconds)
-                ) AS exposure_count
-                FROM ad_campaigns c ORDER BY c.campaign_id
-                """, (session,)).fetchall()
+            checked_at = conn.execute("SELECT statement_timestamp() AS now").fetchone()["now"]
+            campaigns = conn.execute("SELECT * FROM ad_campaigns ORDER BY campaign_id").fetchall()
             videos = {video["id"]: video for video in conn.execute("""
                 SELECT * FROM videos WHERE id = ANY(%s::text[])
                 """, ([campaign["video_id"] for campaign in campaigns],))}
+            accounts = {campaign["campaign_id"]: ad_ledger.usage(conn, campaign, session, checked_at)
+                        for campaign in campaigns}
             conn.execute("SELECT set_config('statement_timeout', %s, true)", (timeout,))
     except QueryCanceled:
         return {}, [], {**inputs, "degradation": "recall_timeout"}
@@ -160,7 +155,7 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
     for campaign in campaigns:
         video_id = campaign["video_id"]
         video = videos[video_id]
-        checked_at = campaign["checked_at"]
+        account = accounts[campaign["campaign_id"]]
         targets = [campaign["product_name"], *campaign["product_aliases"], *campaign["keywords"]]
         channels = {
             "original": words_in(targets, plan.original),
@@ -170,32 +165,94 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
         evidence, unverified = evidence_for(plan, query_plan, campaign, video)
         if evidence and evidence["method"] == "product_price" and evidence["matched_subject"] not in targets:
             channels["product_reference"] = [evidence["product_name"]]
-        media_root = media_dir()
-        media = (media_root / video["media_key"]).resolve()
-        reason = next((reason for reason, failed in (
-            ("ad_refused", bool(REFUSAL.search(plan.original))),
-            ("paused", not campaign["enabled"]),
-            ("outside_schedule", ((campaign["starts_at"] and checked_at < campaign["starts_at"])
-                                  or (campaign["ends_at"] and checked_at >= campaign["ends_at"]))),
-            ("wrong_scene", scene not in campaign["scenes"]),
-            ("hidden", not video["is_visible"]),
-            ("media_unavailable", not media.is_relative_to(media_root) or not media.is_file()),
-            ("duration_limit", plan.max_duration_ms is not None and video["duration_ms"] > plan.max_duration_ms),
-            ("current_video", video_id == (source or {}).get("current_video_id")),
-            ("already_exposed", video_id in (feedback or {}).get("seen_video_ids", [])),
-            ("not_recalled", not any(channels.values())),
-            (unverified, evidence is None),
-            ("insufficient_budget", campaign["bid_cents"] > campaign["budget_cents"]),
-            ("frequency_cap", campaign["exposure_count"] >= campaign["frequency_cap"]),
-        ) if failed), None)
-        frozen = {key: value.isoformat() if key in {"starts_at", "ends_at", "checked_at"} and value
-                  else value for key, value in campaign.items()}
-        config = {key: value for key, value in frozen.items() if key not in {"checked_at", "exposure_count"}}
-        frozen["version"] = sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+        reason = next((reason for reason in (
+            "ad_refused" if REFUSAL.search(plan.original) else None,
+            campaign_condition(campaign, scene, checked_at), media_condition(video),
+            "duration_limit" if plan.max_duration_ms is not None and video["duration_ms"] > plan.max_duration_ms else None,
+            "current_video" if video_id == (source or {}).get("current_video_id") else None,
+            "already_exposed" if video_id in (feedback or {}).get("seen_video_ids", []) else None,
+            "not_recalled" if not any(channels.values()) else None,
+            unverified,
+            account_condition(campaign, account),
+        ) if reason is not None), None)
+        frozen = campaign_snapshot(campaign)
         inputs["candidates"].append({
             "campaign": frozen, "channels": channels, "content_version": video["content_version"],
+            "checked_at": checked_at.isoformat(), "account": account_snapshot(campaign, account),
             "evidence": evidence, "filter": reason,
         })
         if reason is None:
             eligible.append(Candidate(video_id, evidence["start_ms"], evidence, frozen))
     return videos, eligible, inputs
+
+
+def campaign_snapshot(campaign):
+    frozen = {key: value.isoformat() if key in {"starts_at", "ends_at"} and value else value
+              for key, value in campaign.items()}
+    return {**frozen, "version": sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()}
+
+
+def campaign_condition(campaign, scene, at):
+    if not campaign["enabled"]:
+        return "paused"
+    if (campaign["starts_at"] and at < campaign["starts_at"]) or (
+        campaign["ends_at"] and at >= campaign["ends_at"]
+    ):
+        return "outside_schedule"
+    if scene not in campaign["scenes"]:
+        return "wrong_scene"
+    return None
+
+
+def media_condition(video):
+    if not video["is_visible"]:
+        return "hidden"
+    root = media_dir()
+    path = (root / video["media_key"]).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        return "media_unavailable"
+    return None
+
+
+def account_snapshot(campaign, account):
+    return {**account, "available_cents": ad_ledger.budget_available(campaign, account)}
+
+
+def account_condition(campaign, account):
+    if campaign["bid_cents"] > ad_ledger.budget_available(campaign, account):
+        return "insufficient_budget"
+    if account["exposure_count"] + account["pending_count"] >= campaign["frequency_cap"]:
+        return "frequency_cap"
+    return None
+
+
+def authorize_reservation(conn, session, scene, candidate, video):
+    campaign_id = candidate.campaign["campaign_id"]
+    campaign = conn.execute("""
+        SELECT * FROM ad_campaigns WHERE campaign_id = %s FOR UPDATE
+        """, (campaign_id,)).fetchone()
+    if not campaign:
+        raise ad_ledger.ReservationRejected("campaign_removed")
+    now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+    reason = campaign_condition(campaign, scene, now)
+    if reason is not None:
+        raise ad_ledger.ReservationRejected(reason)
+    if campaign_snapshot(campaign)["version"] != candidate.campaign["version"]:
+        raise ad_ledger.ReservationRejected("campaign_changed")
+
+    current = conn.execute("SELECT * FROM videos WHERE id = %s FOR SHARE",
+                           (candidate.video_id,)).fetchone()
+    if current["content_version"] != video["content_version"]:
+        raise ad_ledger.ReservationRejected("material_changed")
+    reason = media_condition(current)
+    if reason is not None:
+        raise ad_ledger.ReservationRejected(reason)
+
+    ad_ledger.release_expired(conn, campaign_id)
+    account = ad_ledger.usage(conn, campaign, session, now)
+    reason = account_condition(campaign, account)
+    if reason is not None:
+        raise ad_ledger.ReservationRejected(reason)
+    return {"campaign_id": campaign_id, "amount_cents": campaign["bid_cents"],
+            "reserved_at": now, "expires_at": now + ad_ledger.RESERVATION_WINDOW,
+            "account_before": account_snapshot(campaign, account)}

@@ -1,10 +1,15 @@
+import asyncio
+from contextlib import asynccontextmanager
 import json
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from psycopg import Error
 
+from .ad_ledger import release_due
 from .advertising import SPONSOR_PRICE_CENTS
 from .catalog import media_dir
 from .identity import session_id, sign
@@ -16,7 +21,31 @@ from .settings import EXPOSURE_POLICY
 WEB = Path(__file__).parent / "player" / "web"
 PAGE = (WEB / "index.html").read_text(encoding="utf-8")
 
-app = FastAPI(title="short_video_platform", description="Short video playback, search, recommendations, and ads")
+async def release_reservations(stop):
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(release_due)
+        except Error:
+            logging.getLogger(__name__).exception("Could not release expired ad reservations")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=5)
+        except TimeoutError:
+            pass
+
+
+@asynccontextmanager
+async def lifespan(app):
+    stop = asyncio.Event()
+    worker = asyncio.create_task(release_reservations(stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        await worker
+
+
+app = FastAPI(title="short_video_platform", description="Short video playback, search, recommendations, and ads",
+              lifespan=lifespan)
 app.include_router(lists)
 app.include_router(events)
 app.mount("/media", StaticFiles(directory=media_dir(), check_dir=False), name="media")

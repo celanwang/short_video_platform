@@ -146,3 +146,25 @@ CREATE TABLE IF NOT EXISTS ad_campaigns (
     frequency_cap integer NOT NULL CHECK (frequency_cap > 0),
     frequency_window_seconds integer NOT NULL CHECK (frequency_window_seconds > 0)
 );
+
+CREATE TABLE IF NOT EXISTS ad_ledger (
+    request_id text NOT NULL REFERENCES result_lists (id),
+    position integer NOT NULL CHECK (position >= 1),
+    campaign_id text NOT NULL REFERENCES ad_campaigns (campaign_id),
+    amount_cents integer NOT NULL CHECK (amount_cents > 0),
+    state text NOT NULL DEFAULT 'reserved' CHECK (state IN ('reserved', 'settled', 'released')),
+    reserved_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL CHECK (expires_at > reserved_at),
+    exposure_event_id text UNIQUE REFERENCES player_events (id),
+    exposed_at timestamptz,
+    billing_event_id text UNIQUE REFERENCES player_events (id),
+    closed_at timestamptz,
+    PRIMARY KEY (request_id, position),
+    CHECK ((exposure_event_id IS NULL) = (exposed_at IS NULL)),
+    CHECK ((state = 'settled') = (billing_event_id IS NOT NULL)),
+    CHECK (state <> 'settled' OR exposure_event_id IS NOT NULL),
+    CHECK ((state = 'reserved') = (closed_at IS NULL))
+);
+
+CREATE INDEX IF NOT EXISTS ad_ledger_campaign_idx ON ad_ledger (campaign_id);
+CREATE INDEX IF NOT EXISTS ad_ledger_expiry_idx ON ad_ledger (expires_at) WHERE state = 'reserved';

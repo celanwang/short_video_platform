@@ -59,7 +59,7 @@ def search_namespace():
 
 
 @pytest.fixture(scope="session")
-def base_url(isolated_database, search_namespace, tmp_path_factory):
+def shared_base_url(isolated_database, search_namespace, tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch, socket.socket() as listener:
         patch.setenv("PLAYER_DATA_DIR", str(tmp_path_factory.mktemp("player")))
         initialize()
@@ -79,6 +79,14 @@ def base_url(isolated_database, search_namespace, tmp_path_factory):
         finally:
             server.should_exit = True
             thread.join(10)
+
+
+@pytest.fixture
+def base_url(shared_base_url):
+    # The HTTP server and index can be shared while each case starts with its own ad budget.
+    with connect() as conn:
+        conn.execute("DELETE FROM ad_ledger")
+    return shared_base_url
 
 
 @pytest.fixture

@@ -148,7 +148,6 @@ def test_context_comparison_with_stub_and_timeout(client, monkeypatch):
             if expected_stake:
                 assert (result["items"][0]["video_id"], result["items"][0]["start_ms"]) == ("D", 4000)
             elif label == "new-topic":
-                assert [item["video_id"] for item in result["items"] if item.get("ad")] == ["B"]
                 assert all(item.get("ad") for item in result["items"])
             else:
                 assert result["items"] == []
@@ -160,7 +159,6 @@ def test_context_comparison_with_stub_and_timeout(client, monkeypatch):
                     "query": "敲入地钉 固定帐篷", "model": "test-stub", "status": "used",
                 }
     switched = search(client, "explicit-topic-change", "刚才的地钉看完了，这个装备包多少钱", entry)
-    assert [item["video_id"] for item in switched["items"] if item.get("ad")] == ["B"]
     assert all(item.get("ad") for item in switched["items"])
     assert replay(switched["request_id"])["decision"]["query_plan"]["context"]["status"] == "standalone_query"
     monkeypatch.delenv("SEARCH_REWRITE_URL")

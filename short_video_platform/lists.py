@@ -1,12 +1,16 @@
+import logging
 import re
 from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
+from psycopg import IntegrityError
+from psycopg.errors import DeadlockDetected, LockNotAvailable, QueryCanceled
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .advertising import recall_campaigns
+from .ad_ledger import ReservationRejected, store_reservation
+from .advertising import authorize_reservation, recall_campaigns
 from .db import connect
 from .decisions import advertisement
 from .identity import session_id
@@ -20,6 +24,7 @@ from .settings import EXPOSURE_POLICY
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 ENTRY_ID = re.compile(r"([a-f0-9]{32}):([1-9][0-9]{0,8})")
 IdempotencyKey = Annotated[
     str, Header(alias="Idempotency-Key", min_length=1, max_length=128, pattern=r"^[!-~]+$")
@@ -189,31 +194,63 @@ def get_list(session, scene, key, *, query=None, source_entry=None, source_reque
         )
         decision["natural_order"] = [choice.video_id for choice in choices]
         decision["advertising"] = recall
-        mix = compare_pages(mixing_inputs(scene, choices, paid, decision))
-        decision["mixing"] = mix
-        mix["natural_snapshot"] = [
+        inputs = mixing_inputs(scene, choices, paid, decision)
+        natural_snapshot = [
             {key: value for key, value in make_item(session, request_id, position,
                                                     videos[choice.video_id], choice).items()
              if key != "entry_id"}
-            for position, choice in enumerate(choices[:mix["inputs"]["page_size"]], 1)
-        ]
-        selected = selected_candidates(mix["selected"], choices, paid)
-        items = [
-            make_item(session, request_id, position,
-                      (paid_videos if candidate.campaign else videos)[candidate.video_id], candidate)
-            for position, candidate in enumerate(selected, 1)
+            for position, choice in enumerate(choices[:inputs["page_size"]], 1)
         ]
         decision["exposure_version"] = EXPOSURE_POLICY["version"]
-        conn.execute(
-            """
-            INSERT INTO result_lists
-                (id, session_id, scene, idempotency_key, query, source_entry_id,
-                 source_request_id, items, decision)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (request_id, session, scene, key, *args, Jsonb(items), Jsonb(decision)),
-        )
+        blocked = {}
+        while True:
+            mix = compare_pages(inputs, blocked)
+            decision["mixing"] = {**mix, "natural_snapshot": natural_snapshot,
+                                  "reservation_failures": blocked.copy()}
+            position = mix["selected"]["position"]
+            selected = selected_candidates(mix["selected"], choices, paid)
+            items = [
+                make_item(session, request_id, index,
+                          (paid_videos if choice.campaign else videos)[choice.video_id], choice)
+                for index, choice in enumerate(selected, 1)
+            ]
+            if position is None:
+                save_list(conn, request_id, session, scene, key, args, items, decision)
+                break
+
+            choice = selected[position - 1]
+            campaign_id = choice.campaign["campaign_id"]
+            try:
+                with conn.transaction():
+                    conn.execute("SET LOCAL lock_timeout = '400ms'")
+                    conn.execute("SET LOCAL statement_timeout = '800ms'")
+                    reservation = authorize_reservation(conn, session, scene, choice, paid_videos[choice.video_id])
+                    decision["mixing"]["reservation"] = {
+                        **reservation,
+                        "reserved_at": reservation["reserved_at"].isoformat(),
+                        "expires_at": reservation["expires_at"].isoformat(),
+                    }
+                    save_list(conn, request_id, session, scene, key, args, items, decision)
+                    store_reservation(conn, request_id, position, reservation)
+                break
+            except ReservationRejected as exc:
+                blocked[campaign_id] = str(exc)
+            except (LockNotAvailable, QueryCanceled, DeadlockDetected, IntegrityError) as exc:
+                logger.warning("Reservation failed for request %s: %s", request_id, type(exc).__name__)
+                blocked[campaign_id] = "reservation_unavailable"
         return {"request_id": request_id, "items": items}
+
+
+def save_list(conn, request_id, session, scene, key, args, items, decision):
+    conn.execute(
+        """
+        INSERT INTO result_lists
+            (id, session_id, scene, idempotency_key, query, source_entry_id,
+             source_request_id, items, decision)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (request_id, session, scene, key, *args, Jsonb(items), Jsonb(decision)),
+    )
 
 
 @router.post("/search", response_model=ResultList, response_model_exclude_none=True)

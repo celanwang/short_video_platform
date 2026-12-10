@@ -1,3 +1,4 @@
+from datetime import timedelta
 import json
 import os
 import subprocess
@@ -7,9 +8,11 @@ from time import monotonic
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
+from short_video_platform import ad_ledger
 from short_video_platform.identity import COOKIE
 from short_video_platform.player.watch import overlap, watch_intervals
 from short_video_platform.replay import replay
+from test_ad_ledger import ledger
 from test_events import event, stored_events
 from test_lists import QUERY
 
@@ -245,6 +248,28 @@ def test_camping_journey_and_ad_click(base_url, page):
     rows = wait_rows(page, refreshed["request_id"], lambda rows: any(r["type"] == "ad_click" for r in rows))
     [click] = [row for row in rows if row["type"] == "ad_click"]
     assert click["position"] == ad_position
+
+
+def test_paid_feed_prefetch_then_exit_releases_without_an_impression(base_url, page, monkeypatch):
+    monkeypatch.setattr(ad_ledger, "RESERVATION_WINDOW", timedelta(seconds=2))
+    initial_feed(page, base_url)
+    search = open_search(page, "这套装备包多少钱")
+    with page.expect_response(lambda response: response.url.endswith("/media/B.mp4") and response.ok):
+        feed = return_to_feed(page, search)
+    [paid] = [item for item in feed["items"] if item.get("ad")]
+    assert feed["items"][0] == paid
+    assert paid["entry_id"] != current_entry(page)
+    request_id = feed["request_id"]
+    expect(page.locator("#next-title")).to_have_attribute("data-entry-id", paid["entry_id"])
+    assert ledger(request_id)["state"] == "reserved"
+    page.goto(base_url + "/sponsor")
+    deadline = monotonic() + 8
+    while ledger(request_id)["state"] != "released" and monotonic() < deadline:
+        page.wait_for_timeout(50)
+    current = ledger(request_id)
+    assert current["state"] == "released"
+    assert current["exposure_event_id"] is None and current["billing_event_id"] is None
+    assert stored_events(request_id) == []
 
 
 def test_timed_out_report_retries_same_event_after_fallback(base_url, page):

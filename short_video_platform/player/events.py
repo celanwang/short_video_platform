@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import AwareDatetime, Field, field_validator
 
+from ..ad_ledger import reconcile_ad_events
 from ..db import connect
 from ..decisions import ad_token
 from ..identity import session_id, sign
@@ -70,7 +71,7 @@ def record_event(conn, event_id, event_fields, exposure_version):
         (event_id, *event_fields, exposure_version),
     ).fetchone()
     if inserted:
-        return
+        return True
     previous = conn.execute(
         """
         SELECT request_id, position, type, from_ms, to_ms, occurred_at
@@ -80,6 +81,7 @@ def record_event(conn, event_id, event_fields, exposure_version):
     ).fetchone()
     if previous is not None and tuple(previous.values()) != event_fields:
         raise HTTPException(409, "event_id already used with different content")
+    return False
 
 
 def event_session(
@@ -108,11 +110,17 @@ def events(body: EventBatch, session: Annotated[str, Depends(event_session)]) ->
             if event.event_id in batch and batch[event.event_id][0] != fields:
                 raise HTTPException(409, "event_id already used with different content")
             version = snapshot["decision"]["exposure_version"] if event.type == "impression" else None
-            batch[event.event_id] = (fields, version)
+            campaign_id = (item.get("ad") or {}).get("campaign_id")
+            batch[event.event_id] = (fields, version, campaign_id)
 
         # Serialize short write batches so conflicting event IDs and impressions
         # cannot deadlock across overlapping batches. Feed reads keep their own snapshot.
         conn.execute("SELECT pg_advisory_xact_lock(709835202)")
-        for event_id, (fields, version) in batch.items():
-            record_event(conn, event_id, fields, version)
+        paid_entries = set()
+        for event_id, (fields, version, campaign_id) in batch.items():
+            inserted = record_event(conn, event_id, fields, version)
+            request_id, position, kind = fields[:3]
+            if inserted and campaign_id and kind in {"impression", "ad_click"}:
+                paid_entries.add((request_id, position, campaign_id))
+        reconcile_ad_events(conn, paid_entries)
     return Response(status_code=204)
