@@ -1,10 +1,14 @@
+import json
+
 import pytest
 from playwright.sync_api import expect
 
 from short_video_platform.db import connect
+from short_video_platform.replay import replay
 from test_advertising import campaign_change
-from test_browser import initial_feed, open_search, wait_position
-from test_feed_browser import expect_entry
+from test_browser import initial_feed, open_search, wait_position, wait_rows
+from test_feed_browser import continuation, expect_entry
+from test_feed_pagination import extra_feed_videos
 
 
 PRICE_QUERY = "山径营地装备包多少钱"
@@ -39,18 +43,16 @@ def reservation_rows():
             """).fetchall()
 
 
-@pytest.mark.parametrize("dropped", [
-    pytest.param(1, id="automatic"),
-    pytest.param(2, id="manual", marks=pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="manual return retry creates a new list",
-    )),
-])
-def test_return_retry_delivers_the_original_paid_entry(base_url, page, dropped):
+@pytest.mark.parametrize("dropped", [1, 2], ids=["automatic", "manual"])
+def test_return_retry_delivers_the_original_paid_entry(base_url, page, extra_feed_videos, dropped):
     with campaign_change("scenes = ARRAY['feed'], budget_cents = 100",
                          "scenes = ARRAY['search','feed'], budget_cents = 300"):
         initial = initial_feed(page, base_url)
         original = initial["items"][0]
         assert original["video_id"] == "A"
+        wait_position(page, 0.3, 2)
+        page.locator("#play").click()
+        position = page.locator("video").evaluate("v => v.currentTime")
         search = open_search(page, PRICE_QUERY)
         assert all("ad" not in item for item in search["items"])
         attempts = fetch_with_lost_replies(page, dropped)
@@ -60,6 +62,9 @@ def test_return_retry_delivers_the_original_paid_entry(base_url, page, dropped):
             expect(page.locator("#refresh")).to_be_visible()
             expect_entry(page, original)
             assert attempts[0] == attempts[1]
+            wait_position(page, position - 0.08, position + 0.08)
+            page.locator("video").evaluate("v => { window.restoredVideo = v; }")
+            expect(page.locator("#next")).to_be_disabled()
             button = page.locator("#refresh")
         else:
             button = page.locator("#back")
@@ -76,3 +81,55 @@ def test_return_retry_delivers_the_original_paid_entry(base_url, page, dropped):
         assert attempts == [(first_key, body, frozen)] * (dropped + 1)
         assert delivered.value.json() == frozen
         expect(page.locator("#next-title")).to_have_attribute("data-entry-id", paid["entry_id"])
+        assert page.locator("video").evaluate("v => v.paused")
+        wait_position(page, position - 0.08, position + 0.08)
+        if dropped == 2:
+            assert page.locator("video").evaluate("v => v === window.restoredVideo")
+
+        with connect() as conn:
+            [saved] = conn.execute("""
+                SELECT id, idempotency_key, items FROM result_lists
+                WHERE scene = 'feed' AND source_request_id = %s AND previous_feed_request_id IS NULL
+                """, (search["request_id"],)).fetchall()
+        assert saved["id"] == request_id and saved["idempotency_key"] == first_key
+        assert saved["items"][0]["ad"]["token"] == paid["ad"]["token"]
+
+        page.locator("#next").click()
+        expect_entry(page, paid)
+        expect(page.locator("#ad")).to_have_text(paid["ad"]["label"])
+        page.locator("#previous").click()
+        expect_entry(page, original)
+        page.locator("#next").click()
+        expect_entry(page, paid)
+        wait_rows(page, request_id, lambda rows: any(row["type"] == "impression" for row in rows))
+
+        for item in frozen["items"][1:]:
+            page.locator("#next").click()
+            expect_entry(page, item)
+        with page.expect_response(lambda r: r.ok and continuation(r.request) == request_id) as following:
+            page.locator("#next").click()
+        next_page = following.value.json()
+        assert following.value.request.headers["idempotency-key"] != first_key
+        assert next_page["items"]
+        expect_entry(page, next_page["items"][0])
+        successor = replay(next_page["request_id"])
+        assert successor["previous_feed_request_id"] == request_id
+        assert successor["source_request_id"] == search["request_id"]
+        assert reservation_rows() == [{"request_id": request_id, "position": 1,
+                                        "state": "reserved", "amount_cents": 100}]
+
+        for _ in frozen["items"]:
+            page.locator("#previous").click()
+        expect_entry(page, paid)
+        with page.expect_request(lambda r: r.url.endswith("/events") and r.method == "POST" and any(
+            event["type"] == "ad_click" for event in r.post_data_json["events"]
+        )) as click_batch, page.expect_popup():
+            page.locator("#landing").click()
+        [click] = [event for event in click_batch.value.post_data_json["events"] if event["type"] == "ad_click"]
+        assert click["entry_id"] == paid["entry_id"] and click["ad_token"] == paid["ad"]["token"]
+        wait_rows(page, request_id, lambda rows: any(row["id"] == click["event_id"] for row in rows))
+        assert reservation_rows() == [{"request_id": request_id, "position": 1,
+                                        "state": "settled", "amount_cents": 100}]
+        print("FEED_RETRY " + json.dumps({"attempts": len(attempts) - 1, "request_id": request_id,
+                                       "entry_id": paid["entry_id"], "continuation_parent": successor["previous_feed_request_id"],
+                                       "ledger_rows": 1, "reservation_cents": 100, "settled_cents": 100}))

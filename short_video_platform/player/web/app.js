@@ -32,7 +32,7 @@ let queueState = "loading";
 let prefetched = null;
 let saved = null;
 let searchRequest = null;
-let feedSource = null;
+let feedRequest = null;
 let tail = null;
 
 async function requestList(scene, body, key = crypto.randomUUID()) {
@@ -102,6 +102,7 @@ function showItem(item, start = item?.start_ms, autoplay = true) {
 
 function showScene(next) {
   scene = next;
+  feedRequest = null;
   tail = null;
   el("scene").textContent = next === "feed" ? "推荐流" : "片段搜索";
   el("feed-navigation").hidden = next !== "feed";
@@ -147,22 +148,27 @@ function appendItems(items) {
   return added.length;
 }
 
-async function loadFeed({restore = null, source = null, settle = false} = {}) {
-  const version = showScene("feed");
-  feedSource = source;
-  refresh.hidden = true;
+function loadFeed({restore = null, source = null, settle = false} = {}) {
+  showScene("feed");
   queue = queue.slice(0, index + 1);
+  const task = feedRequest = {
+    key: crypto.randomUUID(),
+    body: source ? {source_request_id: source} : {},
+  };
+  if (restore) showItem(restore.entry, restore.ms, restore.autoplay);
+  return requestFeed(task, settle);
+}
+
+async function requestFeed(task, settle) {
   queueState = "loading";
   renderQueue();
   status("");
-  if (restore) showItem(restore.entry, restore.ms, restore.autoplay);
 
-  let confirmed = true;
-  if (settle) confirmed = await outbox.flushBeforeList();
-  if (version !== generation) return;
+  const confirmed = !settle || await outbox.flushBeforeList();
+  if (feedRequest !== task) return;
   try {
-    const response = await requestList("feed", source ? {source_request_id: source} : {});
-    if (version !== generation) return;
+    const response = await requestList("feed", task.body, task.key);
+    if (feedRequest !== task) return;
     const current = playback.entry;
     if (!current) queue = [];
     setTail(response, appendItems(response.items));
@@ -172,11 +178,11 @@ async function loadFeed({restore = null, source = null, settle = false} = {}) {
     }
     queueState = "ready";
     if (!confirmed) status("推荐已按服务端确认的事件更新。");
+    feedRequest = null;
   } catch {
-    if (version !== generation) return;
+    if (feedRequest !== task) return;
     queueState = "unavailable";
     status("未能获取推荐，请重试。");
-    refresh.hidden = false;
     if (!playback.entry) showItem(null);
   }
   renderQueue();
@@ -288,7 +294,7 @@ nextButton.addEventListener("click", () => {
 });
 previousButton.addEventListener("click", () => move(-1));
 refresh.addEventListener("click", () => {
-  if (queueState === "unavailable") void loadFeed({source: feedSource, settle: true});
+  if (queueState === "unavailable" && feedRequest) void requestFeed(feedRequest, true);
   else void loadMore();
 });
 
