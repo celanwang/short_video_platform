@@ -1,9 +1,11 @@
+from short_video_platform.catalog import media_dir
 from short_video_platform.db import connect
 from short_video_platform.search.evaluation import load_examples, run_evaluation
 from short_video_platform.search.index import index_catalog
 
 
 def test_reports_recall_and_filter_separately_for_known_baseline_failures(base_url):
+    assert not (media_dir() / "evaluation-G.mp4").exists()
     with connect() as conn:
         index_catalog(conn, evaluation=True)
         try:

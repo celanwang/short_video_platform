@@ -90,7 +90,7 @@ def test_source_uses_distinct_evidence_from_the_same_generic_title(client, monke
     with connect() as conn:
         conn.execute("""
             INSERT INTO videos (id, title, media_key, duration_ms, segments)
-            VALUES (%s, '周末工坊记录', 'workshop.mp4', 45000, %s)
+            VALUES (%s, '周末工坊记录', 'A.mp4', 60000, %s)
             """, (video_id, Jsonb(segments)))
     try:
         with connect() as conn:

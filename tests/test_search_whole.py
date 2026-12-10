@@ -32,7 +32,7 @@ def test_whole_review_requires_a_relevant_topic_and_starts_at_zero(client):
     with connect() as conn, conn.cursor() as cur:
         cur.executemany("""
             INSERT INTO videos (id, title, media_key, duration_ms, description)
-            VALUES (%s, %s, 'whole-fixture.mp4', 30000, %s)
+            VALUES (%s, %s, 'C.mp4', 22000, %s)
             """, videos)
     try:
         with connect() as conn:

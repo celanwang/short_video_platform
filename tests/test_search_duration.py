@@ -2,7 +2,9 @@ from uuid import uuid4
 
 import pytest
 
+from short_video_platform.catalog import media_dir
 from short_video_platform.db import connect
+from short_video_platform.fixtures import generate_video
 from short_video_platform.replay import replay
 from short_video_platform.search.index import index_catalog
 from short_video_platform.search.query import prepare
@@ -36,13 +38,14 @@ def test_duration_preserves_independent_limits_and_unconstrained_numbers():
 
 def test_duration_filters_real_search_at_90_second_boundary(client):
     fixtures = [("scale-short", 89_999), ("scale-exact", 90_000), ("scale-long", 90_001)]
-    with connect() as conn, conn.cursor() as cur:
-        cur.executemany("""
-            INSERT INTO videos (id, title, media_key, duration_ms)
-            VALUES (%s, '杠杆天平结构速览', 'scale-fixture.mp4', %s)
-            """, fixtures)
+    media_key = f"scale-{uuid4().hex}.mp4"
+    generate_video("C", media_key, 90_000)
     try:
-        with connect() as conn:
+        with connect() as conn, conn.cursor() as cur:
+            cur.executemany("""
+                INSERT INTO videos (id, title, media_key, duration_ms)
+                VALUES (%s, '杠杆天平结构速览', %s, %s)
+                """, [(video_id, media_key, duration) for video_id, duration in fixtures])
             index_catalog(conn)
         for suffix, cap, expected in (
             ("90秒以内", 90_000, {"scale-short", "scale-exact"}),
@@ -59,6 +62,7 @@ def test_duration_filters_real_search_at_90_second_boundary(client):
             assert decision["query_plan"]["retrieval"] == "杠杆天平结构速览"
             assert {candidate[2:] for candidate in decision["candidate_ids"]} == expected
     finally:
+        (media_dir() / media_key).unlink()
         with connect() as conn:
             conn.execute("DELETE FROM videos WHERE id = ANY(%s)", ([row[0] for row in fixtures],))
         with connect() as conn:
