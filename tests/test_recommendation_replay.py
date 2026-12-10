@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 import pytest
 
 from short_video_platform.db import connect
-from short_video_platform.recommendation import candidate_pool
+from short_video_platform.recommendation import VERSION, candidate_pool
 from short_video_platform.replay import replay
 from short_video_platform.search import context
 from short_video_platform.search.index import index_catalog
@@ -140,7 +140,7 @@ def test_fixed_candidate_session_replays(client, feed_catalog, monkeypatch):
         assert decision["source"]["request_id"] == search["request_id"]
         assert decision["source"]["original"] == original
         assert decision["source"]["current_video_id"] == "D"
-        assert decision["version"] == "session-content-v1"
+        assert decision["version"] == VERSION
         assert decision["index"]["generation"]
         assert decision["feedback"]["seen_video_ids"] == ["D"]
         assert decision["feedback"]["visible_watch_event_ids"] == expected_watches

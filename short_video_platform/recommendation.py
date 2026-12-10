@@ -1,7 +1,7 @@
 """Session feedback, lexical candidate retrieval and deterministic natural ranking."""
 
-from collections import defaultdict
-from itertools import zip_longest
+from collections import Counter, defaultdict
+from itertools import islice, zip_longest
 import re
 
 from .catalog import media_dir
@@ -14,9 +14,12 @@ from .search.query import prepare, supports_facts
 from .search.vespa_client import IndexUnavailable, Vespa, namespace
 
 
-VERSION = "session-content-v1"
+VERSION = "session-content-v2"
 CANDIDATE_LIMIT = 8
 NATURAL_LIMIT = 4
+WATCH_TERM_LIMIT = 96
+HISTORY_TERM_RESERVE = 32
+HISTORY_MATCH_WEIGHT = 0.5
 WEIGHTS = {"original": 0.60, "watch": 0.30, "base": 0.10}
 QUESTION_FILLER = re.compile(r"刚才|刚刚|前面|那个|这套|这个|怎么|怎样|如何|请问|[吗呢]")
 
@@ -95,7 +98,7 @@ def eligible_catalog(videos, current_video, seen):
 
 
 def retrieve_channels(conn, queries, videos, excluded):
-    hits = {channel: [] for channel in queries}
+    hits = {"original": [], "watch": [], "rewrite": []}
     failures, index = {}, None
     active = {channel: tokens for channel, tokens in queries.items() if tokens}
     if not active:
@@ -107,12 +110,18 @@ def retrieve_channels(conn, queries, videos, excluded):
             vespa.check_generation(name, index["generation"])
         except IndexUnavailable as error:
             return hits, {"index": str(error)}, index
+        has_two_watch_lanes = bool(active.get("recent_watch") and active.get("history_watch"))
+        watch_hits = {"recent_watch": [], "history_watch": []}
         for channel, tokens in active.items():
+            limit = 2 * CANDIDATE_LIMIT
+            if has_two_watch_lanes and channel in watch_hits:
+                limit = limit * (3 if channel == "recent_watch" else 1) // 4
             try:
-                rows = vespa.search(index["generation"], tokens, limit=2 * CANDIDATE_LIMIT)
+                rows = vespa.search(index["generation"], tokens, limit=limit)
             except IndexUnavailable as error:
                 failures[channel] = str(error)
                 continue
+            target = watch_hits[channel] if channel in watch_hits else hits[channel]
             for row in rows:
                 video_id = row["video_id"]
                 video = videos.get(video_id)
@@ -121,16 +130,74 @@ def retrieve_channels(conn, queries, videos, excluded):
                     "stale_version" if row["content_version"] != video["content_version"] else
                     excluded.get(video_id)
                 )
-                hits[channel].append({
+                hit = {
                     "video_id": video_id, "content_version": row["content_version"],
                     "search_id": row["search_id"], "segment_id": row.get("segment_id"),
                     "bm25": row["score"], "filter": reason,
-                })
+                }
+                if channel in watch_hits:
+                    hit["lane"] = channel.removesuffix("_watch")
+                target.append(hit)
+        recent = iter(watch_hits["recent_watch"])
+        for historical in watch_hits["history_watch"]:
+            hits["watch"].extend(islice(recent, 3))
+            hits["watch"].append(historical)
+        hits["watch"].extend(recent)
     return hits, failures, index
 
 
-def unique_terms(text, limit=96):
+def unique_terms(text, limit=WATCH_TERM_LIMIT):
     return tuple(dict.fromkeys(terms(text)))[:limit]
+
+
+def action_identity(action):
+    return action["video_id"], action["content_version"], action["segment_id"]
+
+
+def watch_query(actions, events):
+    """Reserve terms for the latest watched action and supplement from history."""
+    chronology = {event["event_id"]: position for position, event in enumerate(events)}
+    ordered = sorted(actions, key=lambda action: (-chronology[action["event_ids"][-1]],
+                                                   -action["start_ms"], action["segment_id"]))
+    distinct = {}
+    for action in ordered:
+        distinct.setdefault(action_identity(action), action)
+    distinct_actions = list(distinct.values())
+    lanes = {"recent": distinct_actions[:1], "history": distinct_actions[1:]}
+    cursors = {
+        lane: ((i, token) for row in zip_longest(*(unique_terms(action["text"]) for action in entries))
+               for i, token in enumerate(row) if token is not None)
+        for lane, entries in lanes.items()
+    }
+    selected, used, contributions = {"recent": [], "history": []}, set(), Counter()
+
+    def take(lane, count):
+        for i, token in cursors[lane]:
+            if token in used:
+                continue
+            used.add(token)
+            selected[lane].append(token)
+            contributions[lane, i] += 1
+            if len(selected[lane]) == count:
+                break
+
+    take("recent", WATCH_TERM_LIMIT - HISTORY_TERM_RESERVE)
+    take("history", HISTORY_TERM_RESERVE)
+    for lane in lanes:
+        if len(used) < WATCH_TERM_LIMIT:
+            take(lane, len(selected[lane]) + WATCH_TERM_LIMIT - len(used))
+
+    trace = {
+        "term_limit": WATCH_TERM_LIMIT, "history_term_reserve": HISTORY_TERM_RESERVE,
+        "terms": selected,
+        "contributors": [
+            {"lane": lane, "entry_id": action["entry_id"], "segment_id": action["segment_id"],
+             "event_id": action["event_ids"][-1], "term_count": contributions[lane, i]}
+            for lane, entries in lanes.items() for i, action in enumerate(entries)
+            if contributions[lane, i]
+        ],
+    }
+    return trace, next(iter(distinct), None)
 
 
 def candidate_pool(channels, base, limit=CANDIDATE_LIMIT):
@@ -172,15 +239,15 @@ def score_candidate(video, plan, original_terms, actions, weights):
             original, original_evidence = score, passage
 
     watched, watch_evidence = 0.0, None
-    for action, action_terms in actions:
+    for action, action_terms, recency_weight in actions:
         length = action["end_ms"] - action["start_ms"]
         strength = (0.65 * action["covered_ms"] + 0.35 * action["rewatch_ms"]) / length
         for passage, tokens in material:
-            score = strength * lexical_score(action_terms, tokens)
+            score = strength * recency_weight * lexical_score(action_terms, tokens)
             if score > watched:
                 watched = score
                 watch_evidence = {"entry_id": action["entry_id"], "segment_id": action["segment_id"],
-                                  "candidate": passage}
+                                  "recency_weight": recency_weight, "candidate": passage}
     scores = {"original": original, "watch": watched, "base": 0.5}
     contributions = {name: round(value * weights[name], 6) for name, value in scores.items()}
     return {
@@ -195,7 +262,10 @@ def recommend(conn, session, source, current_video, videos):
     events = list({event["event_id"]: event for event in feedback["events"]}.values())
     seen = {event["video_id"] for event in events if event["type"] == "impression"}
     actions, ignored = watched_actions(events, videos)
-    action_terms = [(action, set(terms(action["text"]))) for action in actions]
+    watch_recall, latest_action = watch_query(actions, events)
+    action_terms = [(action, set(terms(action["text"])),
+                     1.0 if action_identity(action) == latest_action else HISTORY_MATCH_WEIGHT)
+                    for action in actions]
     base, excluded = eligible_catalog(videos, current_video, seen)
 
     query_plan = (source["decision"].get("query_plan") or {}) if source else {}
@@ -205,7 +275,8 @@ def recommend(conn, session, source, current_video, videos):
     used_rewrite = rewrite["query"] if rewrite and rewrite.get("status") == "used" else ""
     queries = {
         "original": unique_terms(QUESTION_FILLER.sub(" ", plan.retrieval)),
-        "watch": unique_terms(" ".join(action["text"] for action in actions)),
+        "recent_watch": watch_recall["terms"]["recent"],
+        "history_watch": watch_recall["terms"]["history"],
         "rewrite": unique_terms(used_rewrite),
     }
     channels, failures, index = retrieve_channels(conn, queries, videos, excluded)
@@ -251,7 +322,7 @@ def recommend(conn, session, source, current_video, videos):
             "referenced_visible_watch_event_ids": [i for i in visible_watch_ids if i in referenced_watch_ids],
             "seen_video_ids": sorted(seen), "actions": actions, "ignored_entries": ignored,
         },
-        "channels": channels, "channel_failures": failures,
+        "channels": channels, "channel_failures": failures, "watch_recall": watch_recall,
         "candidate_limit": CANDIDATE_LIMIT, "natural_limit": NATURAL_LIMIT,
         "candidates": candidates, "natural_order": natural,
     }
