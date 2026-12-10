@@ -242,7 +242,7 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
                                     source=offer["source"], start_ms=offer["start_ms"])
                     if offer["source_kind"] == "video_segment":
                         evidence.update(segment_id=offer["segment_id"], end_ms=offer["end_ms"])
-                reason = account_condition(campaign, account)
+                reason = account_condition(campaign, account, may_reclaim=True)
         frozen = campaign_snapshot(campaign)
         snapshot = {
             "campaign": frozen, "channels": channels, "content_version": video["content_version"],
@@ -290,10 +290,16 @@ def account_snapshot(campaign, account):
     return {**account, "available_cents": ad_ledger.budget_available(campaign, account)}
 
 
-def account_condition(campaign, account):
-    if campaign["bid_cents"] > ad_ledger.budget_available(campaign, account):
+def account_condition(campaign, account, *, may_reclaim=False):
+    available = ad_ledger.budget_available(campaign, account)
+    pending = account["pending_count"]
+    if may_reclaim:
+        # Recall is speculative. Allocation evaluates due holds under the receipt fence.
+        available += account["expired_reserved_cents"]
+        pending -= account["expired_pending_count"]
+    if campaign["bid_cents"] > available:
         return "insufficient_budget"
-    if account["exposure_count"] + account["pending_count"] >= campaign["frequency_cap"]:
+    if account["exposure_count"] + pending >= campaign["frequency_cap"]:
         return "frequency_cap"
     return None
 

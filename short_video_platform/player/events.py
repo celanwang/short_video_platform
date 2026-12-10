@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import AwareDatetime, Field, field_validator
 
-from ..ad_ledger import reconcile_ad_events
+from ..ad_ledger import lock_event_receipts, reconcile_ad_events
 from ..db import connect
 from ..decisions import ad_token
 from ..identity import session_id, sign
@@ -60,15 +60,15 @@ def validate_event(event, item, session):
         raise HTTPException(422, "Only ad_click accepts ad_token")
 
 
-def record_event(conn, event_id, event_fields, exposure_version):
+def record_event(conn, event_id, event_fields, exposure_version, *, received_at=None):
     inserted = conn.execute(
         """
         INSERT INTO player_events
-            (id, request_id, position, type, from_ms, to_ms, occurred_at, exposure_version)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            (id, request_id, position, type, from_ms, to_ms, occurred_at, exposure_version, received_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, coalesce(%s::timestamptz, clock_timestamp()))
         ON CONFLICT DO NOTHING RETURNING id
         """,
-        (event_id, *event_fields, exposure_version),
+        (event_id, *event_fields, exposure_version, received_at),
     ).fetchone()
     if inserted:
         return True
@@ -110,17 +110,23 @@ def events(body: EventBatch, session: Annotated[str, Depends(event_session)]) ->
             if event.event_id in batch and batch[event.event_id][0] != fields:
                 raise HTTPException(409, "event_id already used with different content")
             version = snapshot["decision"]["exposure_version"] if event.type == "impression" else None
-            campaign_id = (item.get("ad") or {}).get("campaign_id")
+            campaign_id = None
+            if event.type in {"impression", "ad_click"}:
+                campaign_id = (item.get("ad") or {}).get("campaign_id")
             batch[event.event_id] = (fields, version, campaign_id)
 
-        # Serialize short write batches so conflicting event IDs and impressions
-        # cannot deadlock across overlapping batches. Feed reads keep their own snapshot.
-        conn.execute("SELECT pg_advisory_xact_lock(709835202)")
-        paid_entries = set()
+        # Admit paid receipts as one batch on the database clock, before waiting on campaign rows.
+        lock_event_receipts(conn)
+        paid_entries = {(fields[0], fields[1], campaign_id)
+                        for fields, _, campaign_id in batch.values() if campaign_id}
+        received_at = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"] if paid_entries else None
         for event_id, (fields, version, campaign_id) in batch.items():
-            inserted = record_event(conn, event_id, fields, version)
-            request_id, position, kind = fields[:3]
-            if inserted and campaign_id and kind in {"impression", "ad_click"}:
-                paid_entries.add((request_id, position, campaign_id))
-        reconcile_ad_events(conn, paid_entries)
+            if campaign_id:
+                record_event(conn, event_id, fields, version, received_at=received_at)
+            else:
+                record_event(conn, event_id, fields, version)
+        if paid_entries:
+            # Retries also reconcile durable receipts left by an interrupted request.
+            conn.commit()
+            reconcile_ad_events(conn, paid_entries)
     return Response(status_code=204)

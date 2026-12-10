@@ -8,6 +8,7 @@ import pytest
 from short_video_platform import ad_ledger, lists
 from short_video_platform.db import connect
 from short_video_platform.identity import COOKIE
+from short_video_platform.player import events as player_events
 from short_video_platform.replay import replay
 from test_advertising import campaign_change, fetch
 from test_events import event, send, stored_events
@@ -212,13 +213,13 @@ def test_settlement_and_expiration_race_have_one_terminal_state(client, monkeypa
                 locked.set()
                 assert finish.wait(6)
 
-        def reached_ledger(conn, paid_entries):
+        def reached_receipt(event, item, session):
+            validate(event, item, session)
             payment_started.set()
-            reconcile(conn, paid_entries)
 
         payment_started = Event()
-        reconcile = ad_ledger.reconcile_ad_events
-        monkeypatch.setattr("short_video_platform.player.events.reconcile_ad_events", reached_ledger)
+        validate = player_events.validate_event
+        monkeypatch.setattr("short_video_platform.player.events.validate_event", reached_receipt)
         with ThreadPoolExecutor(2) as pool:
             expiry = pool.submit(release_first)
             try:
