@@ -3,7 +3,7 @@
 from decimal import Decimal
 
 
-VERSION = "page-value-v2"
+VERSION = "page-value-v3"
 SCORE_MODEL = "local-evidence-v1"
 POSITIONS = {"search": (1, 2), "feed": (1, 2)}
 DISCOUNT = {"search": 0.85, "feed": 0.60}
@@ -45,14 +45,24 @@ def mixing_inputs(scene, natural, paid, decision):
         placement_value(choice.video_id, choice.start_ms, natural_watch_probability(scene, choice, decision))
         for choice in natural
     ]
+    # The paired comparison supports applying freshness on full continuation slates.
+    freshness = {}
+    if (scene == "feed" and len(scored_natural) >= PAGE_SIZE[scene]
+            and decision.get("pagination", {}).get("previous_feed_request_id")):
+        freshness = {candidate["campaign"]["campaign_id"]: candidate["price_freshness"]
+                     for candidate in decision["advertising"]["candidates"] if "price_freshness" in candidate}
     scored_ads = []
     for choice in paid:
         watch, click = AD_PROBABILITIES[choice.search_evidence["method"]]
-        scored_ads.append(placement_value(
+        campaign_id = choice.campaign["campaign_id"]
+        placement = placement_value(
             choice.video_id, choice.start_ms, watch,
-            campaign_id=choice.campaign["campaign_id"], bid_cents=choice.campaign["bid_cents"],
+            campaign_id=campaign_id, bid_cents=choice.campaign["bid_cents"],
             click_probability=click,
-        ))
+        )
+        if campaign_id in freshness:
+            placement["price_intent_weight"] = freshness[campaign_id]["weight"]
+        scored_ads.append(placement)
     return {
         "version": VERSION, "score_model": SCORE_MODEL, "page_size": PAGE_SIZE[scene],
         "paid_positions": list(POSITIONS[scene]),
@@ -66,9 +76,10 @@ def page_score(choices, weights):
     score = Decimal(0)
     for choice, weight in zip(choices, weights):
         discount = Decimal(str(weight))
-        score += Decimal(str(choice["content_value"])) * discount
+        intent_weight = Decimal(str(choice.get("price_intent_weight", 1)))
         click_discount = 1 if choice["click_probability_is_position_adjusted"] else discount
-        score += Decimal(str(choice["click_value"])) * click_discount
+        score += intent_weight * (Decimal(str(choice["content_value"])) * discount
+                                  + Decimal(str(choice["click_value"])) * click_discount)
     return score
 
 

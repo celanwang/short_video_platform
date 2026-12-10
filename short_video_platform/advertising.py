@@ -1,5 +1,6 @@
 """Local campaign recall and evidence verification, independent of organic ranking."""
 
+from datetime import timedelta
 from hashlib import sha256
 import json
 import re
@@ -20,7 +21,13 @@ from .search.price import match_price
 from .search.query import prepare, supports_facts
 
 
-VERSION = "local-campaigns-v4"
+VERSION = "local-campaigns-v5"
+PRICE_FRESHNESS = {
+    "version": "tarp-storage-v1", "window_minutes": 30,
+    "min_distinct_videos": 10, "min_covered_ms": 10_000, "weight": 0.55,
+}
+TARP = re.compile(r"雨布|篷布|天幕")
+STORAGE = re.compile(r"折叠|收纳|打包")
 REFUSAL = re.compile(
     r"(?:不(?:要|想|接受|看)|别|拒绝)(?:给我)?(?:看|推荐|推送|投放|有)?(?:任何|商业)?(?:广告|带货|推广)|无广告"
 )
@@ -132,6 +139,87 @@ def price_intent_for(plan, query_plan):
     return intent
 
 
+def price_watch_history(conn, source_id, feedback):
+    """Re-cut already confirmed actions to the current price question and decision time."""
+    rows = conn.execute("""
+        SELECT searched.created_at, watched.id, watched.from_ms, watched.to_ms,
+               watched.received_at, watched.occurred_at, video.title, video.content_version,
+               ARRAY(SELECT product_id FROM ad_product_media WHERE video_id = video.id
+                     ORDER BY product_id) AS product_ids
+        FROM result_lists searched
+        LEFT JOIN LATERAL (
+            SELECT e.*, delivered.items -> (e.position - 1) ->> 'video_id' AS video_id
+            FROM player_events e JOIN result_lists delivered ON delivered.id = e.request_id
+            WHERE e.id = ANY(%(visible)s) AND e.type = 'watch'
+              AND delivered.session_id = searched.session_id
+              AND (delivered.id = searched.id OR delivered.source_request_id = searched.id)
+              AND e.occurred_at >= %(cutoff)s::timestamptz - %(window)s
+              AND e.occurred_at > searched.created_at AND e.occurred_at <= %(cutoff)s
+              AND e.received_at > searched.created_at AND e.received_at <= %(cutoff)s
+        ) watched ON true
+        LEFT JOIN videos video ON video.id = watched.video_id
+        WHERE searched.id = %(source)s AND searched.scene = 'search'
+        ORDER BY watched.id
+        """, {
+        "source": source_id, "cutoff": feedback["read_at"], "visible": feedback["visible_watch_event_ids"],
+        "window": timedelta(minutes=PRICE_FRESHNESS["window_minutes"]),
+    }).fetchall()
+    receipts = {row["id"]: row for row in rows if row["content_version"] is not None}
+    videos = {}
+    for action in feedback["actions"]:
+        event_ids = sorted(eid for eid in set(action["event_ids"]) & receipts.keys()
+                           if receipts[eid]["content_version"] == action["content_version"])
+        if not event_ids:
+            continue
+        receipt = receipts[event_ids[0]]
+        watch = videos.setdefault(action["video_id"], {
+            "video_id": action["video_id"], "content_version": action["content_version"],
+            "title": receipt["title"], "product_ids": receipt["product_ids"], "clips": [],
+        })
+        watch["clips"].append({
+            "segment_id": action["segment_id"], "text": action["text"],
+            "intervals": merge([
+                (max(action["start_ms"], receipts[eid]["from_ms"]),
+                 min(action["end_ms"], receipts[eid]["to_ms"])) for eid in event_ids
+            ]),
+            "event_ids": event_ids,
+        })
+    return {
+        "policy": PRICE_FRESHNESS, "source_request_id": source_id,
+        "source_created_at": rows[0]["created_at"].isoformat() if rows else None,
+        "read_at": feedback["read_at"], "videos": list(videos.values()),
+        "events": [{"id": eid, "received_at": row["received_at"].isoformat(),
+                    "occurred_at": row["occurred_at"].isoformat()} for eid, row in receipts.items()],
+    }
+
+
+def price_freshness_for(history, product, names):
+    related, tarp_storage = [], []
+    for video in history["videos"]:
+        text = product_name_key(" ".join([video["title"], *(clip["text"] for clip in video["clips"])]))
+        if product["product_id"] in video["product_ids"] or any(name in text for name in names):
+            related.append(video["video_id"])
+        intervals = merge([pair for clip in video["clips"] if TARP.search(clip["text"]) and STORAGE.search(clip["text"])
+                           for pair in clip["intervals"]])
+        coverage = sum(end - start for start, end in intervals)
+        if coverage >= PRICE_FRESHNESS["min_covered_ms"]:
+            tarp_storage.append({"video_id": video["video_id"], "covered_ms": coverage})
+
+    # Start with the independently annotated topic from the paired replay. A clip
+    # without a recognized action is not evidence of a change in topic.
+    tarp_product = any(TARP.search(text) for text in [product["name"], product["landing_copy"], *product["aliases"]])
+    if related or tarp_product:
+        reason = "same_product_watch" if related else "related_product_topic"
+    elif len(tarp_storage) >= PRICE_FRESHNESS["min_distinct_videos"]:
+        reason = "sustained_tarp_storage"
+    else:
+        reason = "insufficient_evidence"
+    return {
+        "reason": reason, "related_video_ids": related, "tarp_storage": tarp_storage,
+        "weight": PRICE_FRESHNESS["weight"] if reason == "sustained_tarp_storage" else 1.0,
+    }
+
+
 def evidence_for(plan, query_plan, names, video, price_intent):
     if price_intent is not None:
         subject = price_intent["subject"]
@@ -180,6 +268,7 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
               "watched_actions": watched, "candidates": []}
     if price_intent is not None:
         inputs["price_intent"] = price_intent
+    history = None
     try:
         with conn.transaction():
             timeout = conn.execute("SHOW statement_timeout").fetchone()["statement_timeout"]
@@ -195,11 +284,16 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
                 """, (context.get("video_id"),)).fetchall()
             if rows:
                 accounts = ad_ledger.campaign_usage(conn, session, rows[0]["checked_at"])
+            if (rows and scene == "feed" and price_intent and price_intent["subject"]
+                    and (source or {}).get("request_id") and feedback):
+                history = price_watch_history(conn, source["request_id"], feedback)
             conn.execute("SELECT set_config('statement_timeout', %s, true)", (timeout,))
     except QueryCanceled:
         return {}, [], {**inputs, "degradation": "recall_timeout"}
 
     names = names_by_product(products)
+    if history is not None:
+        inputs["price_watch_history"] = history
     watched_text = " ".join(action["text"] for action in watched)
     refused = REFUSAL.search(plan.original)
     seen = set((feedback or {}).get("seen_video_ids", []))
@@ -255,6 +349,8 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
             snapshot["account"] = account_snapshot(campaign, account)
         if price_intent and "watch_event_id" in price_intent:
             snapshot["watched_video_bound"] = watched_video_bound
+        if reason is None and history is not None and evidence["method"] == "product_price":
+            snapshot["price_freshness"] = price_freshness_for(history, product, names[product_id])
         inputs["candidates"].append(snapshot)
         if reason is None:
             eligible.append(Candidate(video_id, evidence["start_ms"], evidence, frozen))
