@@ -61,39 +61,69 @@ def select_product_evidence(context, overlaps, identify_product):
 def observation(conn, snapshot, position, item, *, identify_product=None):
     # One statement sees only events already committed when the read starts.
     captured = conn.execute(sql.SQL("""
-        SELECT statement_timestamp() AS read_at, v.segments, ARRAY(
-            SELECT jsonb_build_object('event_id', e.id, 'from_ms', e.from_ms, 'to_ms', e.to_ms)
+        WITH visible AS NOT MATERIALIZED (
+            SELECT e.id, e.type, e.from_ms, e.to_ms, e.occurred_at, e.received_at
             FROM player_events e
-            WHERE e.request_id = %s AND e.position = %s AND e.type = 'watch'
-                AND ({available})
+            WHERE e.request_id = %s AND e.position = %s AND ({available})
+        )
+        SELECT statement_timestamp() AS read_at, v.segments, ARRAY(
+            SELECT jsonb_build_object('type', e.type, 'interval',
+                jsonb_build_object('event_id', e.id, 'from_ms', e.from_ms, 'to_ms', e.to_ms))
+            FROM (
+                (SELECT * FROM visible WHERE type = 'watch'
+                 ORDER BY occurred_at DESC, received_at DESC, id LIMIT 8)
+                UNION ALL
+                (SELECT * FROM visible WHERE type = 'seek'
+                 ORDER BY occurred_at DESC, received_at DESC, id LIMIT 1)
+            ) e
             ORDER BY e.occurred_at DESC, e.received_at DESC, e.id
-            LIMIT 8
-        ) AS watches
+        ) AS events
         FROM (VALUES (1)) AS capture(dummy)
         LEFT JOIN videos v ON v.id = %s AND v.is_visible AND v.content_version = %s
         """).format(available=available_at(READ_TIME)),
         (snapshot["id"], position, item["video_id"], item.get("content_version"))).fetchone()
+    events = [(row["type"], row["interval"]) for row in captured["events"]]
     context = {
         "source_entry_id": item["entry_id"], "video_id": item["video_id"],
         "content_version": item.get("content_version"), "read_at": captured["read_at"].isoformat(),
         "time_policy": TIME_POLICY,
-        "visible_watches": captured["watches"],
+        "visible_watches": [row for kind, row in events if kind == "watch"],
     }
+    latest_seek = next((row for kind, row in events if kind == "seek"), None)
+    if latest_seek:
+        context["latest_seek"] = latest_seek
+    if not events or events[0][0] != "watch":
+        return {**context, "status": "no_watched_evidence"}
+
+    latest = events[0][1]
+    watches = [latest]
+    start = latest["from_ms"]
+    # Checkpoints can split continuous viewing. A seek or a gap ends that viewing interval.
+    for kind, row in events[1:]:
+        if kind != "watch" or row["to_ms"] != start:
+            break
+        watches.append(row)
+        start = row["from_ms"]
+    span = {"from_ms": start, "to_ms": latest["to_ms"]}
+    context["watch_span"] = {**span, "event_ids": [row["event_id"] for row in reversed(watches)]}
+    context["watch"] = latest
+
     segments = [Segment.from_record(record) for record in captured["segments"] or []]
-    for watch in captured["watches"]:
-        overlaps = overlap_for_watch(segments, watch)
-        if not overlaps:
-            continue
-        context["watch"] = watch
-        if identify_product:
-            selected = select_product_evidence(context, overlaps, identify_product)
-            if selected is None:
-                return {**context, "status": "ambiguous_product_reference"}
-        else:
-            selected = max(overlaps, key=lambda row: row["covered_ms"])
-        evidence = {key: selected[key] for key in ("segment_id", "start_ms", "end_ms", "transcript", "action")}
-        return {**context, "status": "used", "title": item["title"], "evidence": evidence}
-    return {**context, "status": "no_watched_evidence"}
+    overlaps = overlap_for_watch(segments, span)
+    at_end = [row for row in overlaps if row["covered_to_ms"] == span["to_ms"]]
+    if not at_end:
+        return {**context, "status": "no_watched_evidence"}
+    if identify_product:
+        selected = select_product_evidence(context, overlaps, identify_product)
+        if selected is None:
+            return {**context, "status": "ambiguous_product_reference"}
+    else:
+        selected = max(at_end, key=lambda row: row["covered_ms"])
+    context["watch"] = next(
+        row for row in watches if row["from_ms"] < selected["end_ms"] and row["to_ms"] > selected["start_ms"]
+    )
+    evidence = {key: selected[key] for key in ("segment_id", "start_ms", "end_ms", "transcript", "action")}
+    return {**context, "status": "used", "title": item["title"], "evidence": evidence}
 
 
 def grounded_rewrite(plan, context, proposal):
