@@ -1,6 +1,7 @@
 """Session feedback, lexical candidate retrieval and deterministic natural ranking."""
 
 from collections import Counter, defaultdict
+from dataclasses import replace
 from itertools import islice, zip_longest
 import re
 
@@ -10,11 +11,12 @@ from .player.watch import merge, overlap, watch_intervals
 from .search.content import Segment
 from .search.index import active_generation
 from .search.lexical import terms
+from .search.price import is_price_reference, match_price, price_subject_from_evidence, price_subject_from_query
 from .search.query import prepare, supports_facts
 from .search.vespa_client import IndexUnavailable, Vespa, namespace
 
 
-VERSION = "session-content-v3"
+VERSION = "session-content-v4"
 CANDIDATE_LIMIT = 8
 NATURAL_LIMIT = 4
 WATCH_TERM_LIMIT = 96
@@ -221,13 +223,15 @@ def candidate_pool(channels, base, limit=CANDIDATE_LIMIT):
     return list(merged)[:limit]
 
 
-def passages(video):
-    yield {"field": "title", "text": video["title"]}
+def passages(video, *, for_price=False):
+    if not for_price:
+        yield {"field": "title", "text": video["title"]}
     if video["description"]:
         yield {"field": "description", "text": video["description"]}
     for segment in map(Segment.from_record, video["segments"]):
+        separator = "\n" if for_price else " "
         yield {"field": "segment", "segment_id": segment.id,
-               "text": f"{segment.transcript} {segment.action}".strip()}
+               "text": separator.join(filter(None, (segment.transcript, segment.action)))}
 
 
 def cold_start_pool(base, videos):
@@ -282,17 +286,54 @@ def lexical_score(query, tokens):
     return 0.75 * common / len(query) + 0.25 * common / max(1, len(tokens)) if query else 0.0
 
 
-def score_candidate(video, plan, original_terms, actions, weights, base_score=0.5):
+def recommendation_price_subject(plan, context, actions):
+    if "price" not in plan.facts:
+        return None, None
+    explicit = price_subject_from_query(plan.original)
+    if explicit or not is_price_reference(plan.original) or context.get("status") != "used":
+        return explicit, None
+    evidence = context["evidence"]
+    watched = context["watch"]["event_id"]
+    if not any(action["entry_id"] == context["source_entry_id"]
+               and action["segment_id"] == evidence["segment_id"]
+               and watched in action["event_ids"] for action in actions):
+        return None, None
+    subject = price_subject_from_evidence(evidence["transcript"], evidence["action"])
+    return (subject, watched) if subject else (None, None)
+
+
+def original_match(video, plan, tokens, material, price_subject):
+    if "price" in plan.facts:
+        if not price_subject:
+            return 0.0, None
+        trusted = list(passages(video, for_price=True))
+        # A title can help find a product. Only its trusted evidence can quote it.
+        quote = match_price(price_subject, "\n".join(item["text"] for item in trusted))
+        if not quote:
+            return 0.0, None
+        other_facts = replace(plan, facts=tuple(fact for fact in plan.facts if fact != "price"))
+        matches = (
+            (0.8 + 0.2 * lexical_score(tokens, set(terms(passage["text"]))),
+             {**passage, "price": quote})
+            for passage in trusted if quote["text"] in passage["text"]
+            and supports_facts(other_facts, passage["text"])
+        )
+        return max(matches, default=(0.0, None), key=lambda match: match[0])
+
+    best, evidence = 0.0, None
+    for passage, passage_tokens in material:
+        score = lexical_score(tokens, passage_tokens)
+        if plan.facts:
+            score = 0.8 + 0.2 * score if score and supports_facts(plan, passage["text"]) else 0.0
+        if score > best:
+            best, evidence = score, passage
+    return best, evidence
+
+
+def score_candidate(video, plan, original_terms, actions, weights, base_score=0.5, price_subject=None):
     material = ([(passage, set(terms(passage["text"]))) for passage in passages(video)]
                 if original_terms or actions else [])
-    original, original_evidence = 0.0, None
-    for passage, tokens in material:
-        score = lexical_score(original_terms, tokens)
-        if plan.facts:
-            # A fact-seeking question needs an actual fact in the material.
-            score = 0.8 + 0.2 * score if score and supports_facts(plan, passage["text"]) else 0.0
-        if score > original:
-            original, original_evidence = score, passage
+    original, original_evidence = original_match(video, plan, original_terms, material, price_subject)
 
     watched, watch_evidence = 0.0, None
     for action, action_terms, recency_weight in actions:
@@ -327,6 +368,8 @@ def recommend(conn, session, source, current_video, videos):
     query_plan = (source["decision"].get("query_plan") or {}) if source else {}
     original = (query_plan.get("original") or source["query"] or "") if source else ""
     plan = prepare(original)
+    context = query_plan.get("context") or {}
+    price_subject, price_subject_watch = recommendation_price_subject(plan, context, actions)
     rewrite = query_plan.get("rewrite")
     used_rewrite = rewrite["query"] if rewrite and rewrite.get("status") == "used" else ""
     queries = {
@@ -343,7 +386,7 @@ def recommend(conn, session, source, current_video, videos):
     scale = sum(WEIGHTS[name] for name, present in active.items() if present)
     weights = {name: (value / scale if active[name] else 0.0) for name, value in WEIGHTS.items()}
     scored = {vid: score_candidate(videos[vid], plan, set(queries["original"]), action_terms, weights,
-                                   base_scores.get(vid, 0.5))
+                                   base_scores.get(vid, 0.5), price_subject=price_subject)
               for vid in pool}
     ranked = pool if cold else sorted(pool, key=lambda vid: (-scored[vid]["total"], vid))
     natural = ranked[:NATURAL_LIMIT]
@@ -365,7 +408,6 @@ def recommend(conn, session, source, current_video, videos):
         for vid, video in videos.items()
     }
 
-    context = query_plan.get("context") or {}
     referenced_watch_ids = {watch["event_id"] for watch in context.get("visible_watches", [])}
     visible_watch_ids = [event["event_id"] for event in events if event["type"] == "watch"]
     decision = {
@@ -373,7 +415,8 @@ def recommend(conn, session, source, current_video, videos):
         "source": {"request_id": source["id"] if source else None, "original": original,
                    "current_video_id": current_video, "source_entry_id": source["source_entry_id"] if source else None,
                    "rewrite": rewrite, "rewrite_evidence": context.get("evidence"),
-                   "rewrite_watch_event_id": (context.get("watch") or {}).get("event_id")},
+                   "rewrite_watch_event_id": (context.get("watch") or {}).get("event_id"),
+                   "price_subject": price_subject, "price_subject_watch_event_id": price_subject_watch},
         "feedback": {
             "read_at": feedback["read_at"].isoformat(),
             "visible_event_ids": [event["event_id"] for event in events],
