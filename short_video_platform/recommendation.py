@@ -97,7 +97,7 @@ def media_available(root, key):
     return media.is_relative_to(root) and media.is_file()
 
 
-def eligible_catalog(videos, current_video, seen):
+def eligible_catalog(videos, current_video, seen, pending):
     eligible, excluded = [], {}
     root = media_dir()
     playable = {}
@@ -106,6 +106,8 @@ def eligible_catalog(videos, current_video, seen):
             excluded[video_id] = "current_video"
         elif video_id in seen:
             excluded[video_id] = "already_exposed"
+        elif video_id in pending:
+            excluded[video_id] = "already_queued"
         elif not video["is_visible"]:
             excluded[video_id] = "hidden"
         else:
@@ -416,16 +418,17 @@ def score_candidate(video, plan, original_terms, actions, weights, base_score=0.
     }
 
 
-def recommend(conn, session, source, current_video, videos):
+def recommend(conn, session, source, current_video, videos, queued=()):
     feedback = confirmed_feedback(conn, session)
     events = list({event["event_id"]: event for event in feedback["events"]}.values())
     seen = {event["video_id"] for event in events if event["type"] == "impression"}
+    pending = set(queued) - seen
     actions, ignored = watched_actions(events, videos)
     watch_recall, latest_action = watch_query(actions, events)
     action_terms = [(action, set(terms(action["text"])),
                      1.0 if action_identity(action) == latest_action else HISTORY_MATCH_WEIGHT)
                     for action in actions]
-    base, excluded = eligible_catalog(videos, current_video, seen)
+    base, excluded = eligible_catalog(videos, current_video, seen, pending)
 
     query_plan = (source["decision"].get("query_plan") or {}) if source else {}
     original = (query_plan.get("original") or source["query"] or "") if source else ""
@@ -502,7 +505,8 @@ def recommend(conn, session, source, current_video, videos):
             "visible_watch_event_ids": visible_watch_ids,
             "clock_ahead_event_ids": feedback["clock_ahead_event_ids"],
             "referenced_visible_watch_event_ids": [i for i in visible_watch_ids if i in referenced_watch_ids],
-            "seen_video_ids": sorted(seen), "actions": actions, "ignored_entries": ignored,
+            "seen_video_ids": sorted(seen), "pending_video_ids": sorted(pending),
+            "actions": actions, "ignored_entries": ignored,
         },
         "channels": channels, "channel_failures": failures, "watch_recall": watch_recall,
         "cold_start": cold_trace,

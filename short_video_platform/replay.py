@@ -12,7 +12,7 @@ def replay(request_id, *, compare=False):
         saved = conn.execute(
             """
             SELECT id AS request_id, session_id, scene, query, source_entry_id, source_request_id,
-                   created_at, items, decision
+                   previous_feed_request_id, created_at, items, decision
             FROM result_lists WHERE id = %s
             """,
             (request_id,),
@@ -28,6 +28,8 @@ def replay(request_id, *, compare=False):
             raise LookupError(f"Unknown request_id: {request_id}")
 
         session = saved.pop("session_id")
+        if saved["previous_feed_request_id"] is None:
+            saved.pop("previous_feed_request_id")
         decision = saved["decision"]
         feedback = decision.get("feedback")
         if feedback and "visible_event_ids" in feedback:

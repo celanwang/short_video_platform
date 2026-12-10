@@ -20,6 +20,10 @@ CREATE TABLE IF NOT EXISTS result_lists (
     UNIQUE (session_id, scene, idempotency_key)
 );
 
+ALTER TABLE result_lists ADD COLUMN IF NOT EXISTS previous_feed_request_id text REFERENCES result_lists (id);
+CREATE UNIQUE INDEX IF NOT EXISTS one_continuation_per_feed_page
+    ON result_lists (previous_feed_request_id) WHERE previous_feed_request_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS player_events (
     id text PRIMARY KEY,
     request_id text NOT NULL REFERENCES result_lists (id),
