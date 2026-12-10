@@ -147,6 +147,24 @@ CREATE TABLE IF NOT EXISTS ad_campaigns (
     frequency_window_seconds integer NOT NULL CHECK (frequency_window_seconds > 0)
 );
 
+-- Product identity and quoted material are curated separately from paid campaign settings.
+CREATE TABLE IF NOT EXISTS ad_products (
+    product_id text PRIMARY KEY CHECK (product_id ~ '^[a-z0-9][a-z0-9-]{0,63}$'),
+    name text NOT NULL UNIQUE CHECK (btrim(name) <> ''),
+    aliases text[] NOT NULL DEFAULT '{}',
+    landing_copy text NOT NULL,
+    landing_quote text
+);
+
+CREATE TABLE IF NOT EXISTS ad_product_media (
+    product_id text NOT NULL REFERENCES ad_products (product_id),
+    video_id text NOT NULL REFERENCES videos (id),
+    PRIMARY KEY (product_id, video_id)
+);
+
+ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS product_id text REFERENCES ad_products (product_id);
+ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS advertiser_id text;
+
 CREATE TABLE IF NOT EXISTS ad_ledger (
     request_id text NOT NULL REFERENCES result_lists (id),
     position integer NOT NULL CHECK (position >= 1),

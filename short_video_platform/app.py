@@ -1,17 +1,20 @@
 import asyncio
 from contextlib import asynccontextmanager
+from html import escape
 import json
 import logging
 from pathlib import Path
+from string import Template
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg import Error
 
 from .ad_ledger import release_due
-from .advertising import SPONSOR_PRICE_CENTS
+from .ad_catalog import DEFAULT_PRODUCT_ID
 from .catalog import media_dir
+from .db import connect
 from .identity import session_id, sign
 from .lists import router as lists
 from .player.events import router as events
@@ -64,6 +67,17 @@ def player_page(request: Request):
 
 @app.get("/sponsor", include_in_schema=False)
 def sponsor():
-    page = (WEB / "sponsor.html").read_text(encoding="utf-8")
-    yuan, cents = divmod(SPONSOR_PRICE_CENTS, 100)
-    return HTMLResponse(page.replace("__SPONSOR_PRICE__", f"{yuan}.{cents:02d}"))
+    return sponsor_product(DEFAULT_PRODUCT_ID)
+
+
+@app.get("/sponsor/{product_id}", include_in_schema=False)
+def sponsor_product(product_id: str):
+    with connect() as conn:
+        product = conn.execute("SELECT * FROM ad_products WHERE product_id = %s", (product_id,)).fetchone()
+    if product is None:
+        raise HTTPException(404, "Unknown sponsored product")
+    page = Template((WEB / "sponsor.html").read_text(encoding="utf-8"))
+    quote = product["landing_quote"]
+    price = f'<p id="sample-price">{escape(quote)}</p>' if quote else ""
+    return HTMLResponse(page.substitute(name=escape(product["name"]),
+                                        copy=escape(product["landing_copy"]), price=price))

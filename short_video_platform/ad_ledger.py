@@ -12,24 +12,27 @@ class ReservationRejected(Exception):
     pass
 
 
-def usage(conn, campaign, session, at):
-    return conn.execute("""
-        SELECT coalesce(sum(a.amount_cents) FILTER (
+def campaign_usage(conn, session, at, campaign_id=None):
+    rows = conn.execute("""
+        SELECT c.campaign_id, coalesce(sum(a.amount_cents) FILTER (
                    WHERE a.state = 'reserved' AND a.expires_at > %(at)s), 0) AS active_reserved_cents,
                coalesce(sum(a.amount_cents) FILTER (
                    WHERE a.state = 'settled'), 0) AS settled_cents,
                count(*) FILTER (
                    WHERE l.session_id = %(session)s AND
-                         a.exposed_at > %(at)s - make_interval(secs => %(window)s)
+                         a.exposed_at > %(at)s - make_interval(secs => c.frequency_window_seconds)
                ) AS exposure_count,
                count(*) FILTER (
                    WHERE l.session_id = %(session)s AND a.state = 'reserved'
                          AND a.expires_at > %(at)s AND a.exposed_at IS NULL
                ) AS pending_count
-        FROM ad_ledger a JOIN result_lists l ON l.id = a.request_id
-        WHERE a.campaign_id = %(campaign)s
-        """, {"campaign": campaign["campaign_id"], "at": at,
-              "session": session, "window": campaign["frequency_window_seconds"]}).fetchone()
+        FROM ad_campaigns c
+        LEFT JOIN ad_ledger a ON a.campaign_id = c.campaign_id
+        LEFT JOIN result_lists l ON l.id = a.request_id
+        WHERE (%(campaign)s::text IS NULL OR c.campaign_id = %(campaign)s)
+        GROUP BY c.campaign_id
+        """, {"campaign": campaign_id, "at": at, "session": session}).fetchall()
+    return {row.pop("campaign_id"): row for row in rows}
 
 
 def budget_available(campaign, account):

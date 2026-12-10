@@ -8,17 +8,19 @@ import unicodedata
 from psycopg.errors import QueryCanceled
 
 from . import ad_ledger
+from .ad_catalog import (
+    DEFAULT_PRODUCT_ID, DEFAULT_PRODUCT_NAME, LANDING_PRICE_FRAGMENT, landing_path, names_by_product,
+    product_name_key, quote_source, seed_catalog,
+)
 from .catalog import media_dir
 from .decisions import Candidate
 from .player.watch import merge
 from .search.content import Segment
+from .search.price import is_price_reference, match_price, price_subject_from_query
 from .search.query import prepare, supports_facts
 
 
-VERSION = "local-campaigns-v1"
-SPONSOR_NAME = "山径营地装备包"
-SPONSOR_PRICE_CENTS = 19900
-SPONSOR_PRICE_SOURCE = "/sponsor#sample-price"
+VERSION = "local-campaigns-v2"
 REFUSAL = re.compile(
     r"(?:不(?:要|想|接受|看)|别|拒绝)(?:给我)?(?:看|推荐|推送|投放|有)?(?:任何|商业)?(?:广告|带货|推广)|无广告"
 )
@@ -31,22 +33,27 @@ PROCEDURES = (
 ACTION_OBJECTS = {"营绳": ("营绳", "拉绳", "风绳"), "地钉": ("地钉", "营钉"),
                   "外帐": ("外帐",), "内帐": ("内帐",),
                   "装备包": ("装备包",), "收纳箱": ("收纳箱",)}
-PRICE_PREFIX = re.compile(r"^(?:(?:请问|我想知道|帮我查一下|这个|这套|这款|该款|同款|的)\s*)*")
-PRICE_SUBJECT = re.compile(r"(?:多少钱|什么价|卖多少|价格|售价|价钱)")
 
 
 def seed_campaign(conn):
+    seed_catalog(conn)
     conn.execute("""
         INSERT INTO ad_campaigns (
             campaign_id, creative_id, video_id, product_name, creative_text, product_aliases, keywords,
             landing_url, price_cents, price_source, scenes, bid_cents, budget_cents,
-            frequency_cap, frequency_window_seconds
+            frequency_cap, frequency_window_seconds, product_id, advertiser_id
         ) VALUES (
             'camp-kit-cpc', 'camp-kit', 'B', %s, '外帐、地钉与风绳的组合收纳包', ARRAY['营地装备包', '装备包'],
             ARRAY['营绳', '拉绳', '地钉', '收纳', '外帐'],
-            '/sponsor', %s, %s, ARRAY['search', 'feed'], 100, 300, 2, 1800
+            '/sponsor', 19900, %s, ARRAY['search', 'feed'], 100, 300, 2, 1800, %s, 'mountain-trail'
         ) ON CONFLICT (campaign_id) DO NOTHING
-        """, (SPONSOR_NAME, SPONSOR_PRICE_CENTS, SPONSOR_PRICE_SOURCE))
+        """, (DEFAULT_PRODUCT_NAME, landing_path(DEFAULT_PRODUCT_ID) + LANDING_PRICE_FRAGMENT, DEFAULT_PRODUCT_ID))
+    conn.execute("""
+        UPDATE ad_campaigns
+        SET product_id = coalesce(product_id, %s), advertiser_id = coalesce(advertiser_id, 'mountain-trail')
+        WHERE campaign_id = 'camp-kit-cpc' AND creative_id = 'camp-kit'
+              AND product_name = %s AND (product_id IS NULL OR advertiser_id IS NULL)
+        """, (DEFAULT_PRODUCT_ID, DEFAULT_PRODUCT_NAME))
 
 
 def distinct_watches(query_plan, feedback):
@@ -86,39 +93,44 @@ def action_objects(text):
     return {name for name, synonyms in ACTION_OBJECTS.items() if words_in(synonyms, text)}
 
 
-def evidence_for(plan, query_plan, campaign, video):
-    names = [campaign["product_name"], *campaign["product_aliases"]]
+def verify_offer(campaign, product, video):
+    if not product or (
+        product_name_key(campaign["product_name"]) != product_name_key(product["name"])
+        or campaign["landing_url"] != landing_path(product["product_id"])
+    ):
+        return None, "unverified_product"
+    source = quote_source(product, video, campaign["price_source"])
+    if not source or not source["text"]:
+        return None, "unverified_price"
+    matched = match_price(product["name"], source["text"])
+    if not matched or matched["amount_cents"] != campaign["price_cents"]:
+        return None, "unverified_price"
+    return {
+        **source, "source": campaign["price_source"], "product_id": product["product_id"],
+        "product_name": product["name"], "amount_cents": matched["amount_cents"], "match": matched,
+    }, None
+
+
+def evidence_for(plan, query_plan, names, video, context_bound):
     context = (query_plan or {}).get("context") or {}
     watched = context.get("evidence") if context.get("status") == "used" else None
     watched_text = f"{watched['transcript']} {watched['action']}" if watched else ""
     title = video["title"]
-    segments = list(map(Segment.from_record, video["segments"]))
     if "price" in plan.facts:
-        clauses = re.split(r"[，。；,;！？!?]", plan.original)
-        clause = next(part for part in reversed(clauses) if PRICE_SUBJECT.search(part))
-        subject = PRICE_PREFIX.sub("", PRICE_SUBJECT.split(clause.strip(), maxsplit=1)[0]).strip().removesuffix("的")
-        anchored = subject in names or (
-            subject in {"", "它", "那套", "那款", "刚才那个"}
-            and bool(words_in(names, watched_text + " " + context.get("title", "")))
+        subject = price_subject_from_query(plan.original)
+        anchored = (subject is not None and product_name_key(subject) in names) or (
+            is_price_reference(plan.original) and watched and context_bound
         )
         if not anchored:
             return None, "unverified_product"
-        # The campaign quotes its own named product and links the local displayed price.
-        # Also require the product shown by this material to match the creative.
-        material = " ".join([title, *(segment.transcript for segment in segments)])
-        quote = (campaign["product_name"], campaign["price_cents"], campaign["price_source"])
-        if quote != (SPONSOR_NAME, SPONSOR_PRICE_CENTS, SPONSOR_PRICE_SOURCE) or (
-            campaign["product_name"] not in material or set(plan.facts) != {"price"}
-        ):
+        if set(plan.facts) != {"price"}:
             return None, "unverified_price"
-        return {"method": "product_price", "product_name": campaign["product_name"],
-                "matched_subject": subject, "price_cents": campaign["price_cents"],
-                "source": campaign["price_source"], "start_ms": 0}, None
+        return {"method": "product_price", "matched_subject": subject or "", "start_ms": 0}, None
 
     if plan.scope == "action":
         procedures = [pattern for pattern in PROCEDURES if pattern.search(plan.original)]
         objects = action_objects(plan.original) or action_objects(watched_text)
-        for segment in segments:
+        for segment in map(Segment.from_record, video["segments"]):
             if procedures and all(pattern.search(segment.action) for pattern in procedures) and (
                 objects and objects <= action_objects(segment.action)
             ) and supports_facts(plan, f"{segment.transcript} {segment.action}"):
@@ -130,7 +142,8 @@ def evidence_for(plan, query_plan, campaign, video):
 
     if plan.scope == "whole" or plan.facts:
         return None, "unsupported_intent"
-    if any(name in plan.original and name in title for name in names):
+    topics = {product_name_key(part) for part in re.split(r"[，。；,;！？!?]", plan.original)}
+    if topics & names:
         return {"method": "product_title", "title": title, "start_ms": 0}, None
     return None, "unverified_topic"
 
@@ -138,6 +151,7 @@ def evidence_for(plan, query_plan, campaign, video):
 def recall_campaigns(conn, session, scene, source, query_plan, feedback):
     original = (query_plan or {}).get("original") or ""
     plan = prepare(unicodedata.normalize("NFKC", original))
+    context = (query_plan or {}).get("context") or {}
     rewrite = (query_plan or {}).get("rewrite") or {}
     watched = distinct_watches(query_plan, feedback)
     inputs = {"version": VERSION, "source": source, "query_plan": query_plan,
@@ -146,47 +160,72 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
         with conn.transaction():
             timeout = conn.execute("SHOW statement_timeout").fetchone()["statement_timeout"]
             conn.execute("SET LOCAL statement_timeout = '400ms'")
-            checked_at = conn.execute("SELECT statement_timestamp() AS now").fetchone()["now"]
-            campaigns = conn.execute("SELECT * FROM ad_campaigns ORDER BY campaign_id").fetchall()
-            videos = {video["id"]: video for video in conn.execute("""
-                SELECT * FROM videos WHERE id = ANY(%s::text[])
-                """, ([campaign["video_id"] for campaign in campaigns],))}
-            accounts = {campaign["campaign_id"]: ad_ledger.usage(conn, campaign, session, checked_at)
-                        for campaign in campaigns}
+            products = {row["product_id"]: row for row in conn.execute("SELECT * FROM ad_products")}
+            rows = conn.execute("""
+                SELECT c.*, to_jsonb(v) AS material, statement_timestamp() AS checked_at,
+                       m.video_id IS NOT NULL AS material_bound, origin.video_id IS NOT NULL AS context_bound
+                FROM ad_campaigns c JOIN videos v ON v.id = c.video_id
+                LEFT JOIN ad_product_media m ON (m.product_id, m.video_id) = (c.product_id, c.video_id)
+                LEFT JOIN ad_product_media origin ON (origin.product_id, origin.video_id) = (c.product_id, %s)
+                ORDER BY c.campaign_id
+                """, (context.get("video_id"),)).fetchall()
+            if rows:
+                accounts = ad_ledger.campaign_usage(conn, session, rows[0]["checked_at"])
             conn.execute("SELECT set_config('statement_timeout', %s, true)", (timeout,))
     except QueryCanceled:
         return {}, [], {**inputs, "degradation": "recall_timeout"}
 
-    eligible = []
-    for campaign in campaigns:
+    names = names_by_product(products)
+    watched_text = " ".join(action["text"] for action in watched)
+    refused = REFUSAL.search(plan.original)
+    videos, eligible = {}, []
+    for campaign in rows:
+        video = campaign.pop("material")
+        checked_at = campaign.pop("checked_at")
+        material_bound = campaign.pop("material_bound")
+        context_bound = campaign.pop("context_bound")
         video_id = campaign["video_id"]
-        video = videos[video_id]
-        account = accounts[campaign["campaign_id"]]
+        videos[video_id] = video
+        campaign_id, product_id = campaign["campaign_id"], campaign["product_id"]
+        account = accounts.get(campaign_id)
+        product = products.get(product_id) if material_bound else None
         targets = [campaign["product_name"], *campaign["product_aliases"], *campaign["keywords"]]
         channels = {
             "original": words_in(targets, plan.original),
             "rewrite": words_in(targets, rewrite.get("query", "")) if rewrite.get("status") == "used" else [],
-            "watch": words_in(targets, " ".join(action["text"] for action in watched)) if scene == "feed" else [],
+            "watch": words_in(targets, watched_text) if scene == "feed" else [],
         }
-        evidence, unverified = evidence_for(plan, query_plan, campaign, video)
-        if evidence and evidence["method"] == "product_price" and evidence["matched_subject"] not in targets:
-            channels["product_reference"] = [evidence["product_name"]]
+        evidence, unverified = evidence_for(plan, query_plan, names[product_id], video, context_bound)
+        if evidence and evidence["method"] == "product_price" and not channels["original"] and product:
+            channels["product_reference"] = [product["name"]]
         reason = next((reason for reason in (
-            "ad_refused" if REFUSAL.search(plan.original) else None,
+            "ad_refused" if refused else None,
+            "campaign_removed" if account is None else None,
             campaign_condition(campaign, scene, checked_at), media_condition(video),
             "duration_limit" if plan.max_duration_ms is not None and video["duration_ms"] > plan.max_duration_ms else None,
             "current_video" if video_id == (source or {}).get("current_video_id") else None,
             "already_exposed" if video_id in (feedback or {}).get("seen_video_ids", []) else None,
             "not_recalled" if not any(channels.values()) else None,
             unverified,
-            account_condition(campaign, account),
         ) if reason is not None), None)
+        if reason is None:
+            offer, reason = verify_offer(campaign, product, video)
+            if offer:
+                evidence["verified_offer"] = offer
+                if evidence["method"] == "product_price":
+                    evidence.update(product_name=offer["product_name"], price_cents=offer["amount_cents"],
+                                    source=offer["source"], start_ms=offer["start_ms"])
+                    if offer["source_kind"] == "video_segment":
+                        evidence.update(segment_id=offer["segment_id"], end_ms=offer["end_ms"])
+                reason = account_condition(campaign, account)
         frozen = campaign_snapshot(campaign)
-        inputs["candidates"].append({
+        snapshot = {
             "campaign": frozen, "channels": channels, "content_version": video["content_version"],
-            "checked_at": checked_at.isoformat(), "account": account_snapshot(campaign, account),
-            "evidence": evidence, "filter": reason,
-        })
+            "checked_at": checked_at.isoformat(), "evidence": evidence, "filter": reason,
+        }
+        if account is not None:
+            snapshot["account"] = account_snapshot(campaign, account)
+        inputs["candidates"].append(snapshot)
         if reason is None:
             eligible.append(Candidate(video_id, evidence["start_ms"], evidence, frozen))
     return videos, eligible, inputs
@@ -254,8 +293,16 @@ def authorize_reservation(conn, session, scene, candidate, video):
     if reason is not None:
         raise ad_ledger.ReservationRejected(reason)
 
+    product = conn.execute("""
+        SELECT p.* FROM ad_products p JOIN ad_product_media m USING (product_id)
+        WHERE m.product_id = %s AND m.video_id = %s FOR SHARE OF p, m
+        """, (campaign["product_id"], candidate.video_id)).fetchone()
+    offer, error = verify_offer(campaign, product, current)
+    if error or offer != candidate.search_evidence["verified_offer"]:
+        raise ad_ledger.ReservationRejected("offer_changed")
+
     ad_ledger.release_expired(conn, campaign_id)
-    account = ad_ledger.usage(conn, campaign, session, now)
+    account = ad_ledger.campaign_usage(conn, session, now, campaign_id)[campaign_id]
     reason = account_condition(campaign, account)
     if reason is not None:
         raise ad_ledger.ReservationRejected(reason)

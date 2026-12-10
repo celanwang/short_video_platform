@@ -17,7 +17,7 @@ from test_lists import post_list
 from test_replay import database_now
 
 
-QUERY_PRICE = "这套装备包多少钱"
+QUERY_PRICE = "这套山径营地装备包多少钱"
 
 
 def summarize(samples):
@@ -64,7 +64,7 @@ def test_real_http_acceptance_report(client, monkeypatch):
     monkeypatch.setenv("SEARCH_NAMESPACE", name)
     monkeypatch.setenv("SEARCH_CONTEXT", "source")
     price_comparison = f"compare-{uuid4().hex[:8]}"
-    evidence = "山径营地装备包价格对比。原套装售价 199 元，带备用地钉的组合 219 元。"
+    evidence = "山径营地装备包售价 199 元。山径营地装备包加配版售价 219 元。"
     with connect() as conn:
         conn.execute("""
             INSERT INTO videos (id, title, media_key, duration_ms, description, segments)

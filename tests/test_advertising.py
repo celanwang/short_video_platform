@@ -141,6 +141,7 @@ def test_paid_material_validates_action_and_preserves_verified_start(client, vis
                 {"id": "attach-rope", "start_ms": 6000, "end_ms": 12000,
                  "text": "固定风绳", "action": "把风绳挂到地钉并拉紧"},
             ])))
+        conn.execute("INSERT INTO ad_product_media VALUES ('camp-kit', %s)", (video,))
     try:
         with campaign_change("video_id = 'paid-action-fixture'", "video_id = 'B'"):
             reply = fetch(client, "action-proof", "营绳怎么固定")
@@ -154,4 +155,5 @@ def test_paid_material_validates_action_and_preserves_verified_start(client, vis
             assert paid == []
     finally:
         with connect() as conn:
+            conn.execute("DELETE FROM ad_product_media WHERE video_id = %s", (video,))
             conn.execute("DELETE FROM videos WHERE id = %s", (video,))
