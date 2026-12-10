@@ -123,3 +123,26 @@ CREATE TABLE IF NOT EXISTS search_failures (
 ALTER TABLE search_indexes ADD COLUMN IF NOT EXISTS embedding_version text;
 ALTER TABLE search_indexes ADD COLUMN IF NOT EXISTS index_format text NOT NULL DEFAULT 'camp-search-v1';
 ALTER TABLE search_indexes ADD COLUMN IF NOT EXISTS evidence_level text NOT NULL DEFAULT 'action';
+
+CREATE TABLE IF NOT EXISTS ad_campaigns (
+    campaign_id text PRIMARY KEY,
+    creative_id text NOT NULL UNIQUE,
+    video_id text NOT NULL REFERENCES videos (id),
+    product_name text NOT NULL,
+    creative_text text NOT NULL,
+    product_aliases text[] NOT NULL,
+    keywords text[] NOT NULL,
+    landing_url text NOT NULL CHECK (landing_url LIKE '/%' AND landing_url NOT LIKE '//%'),
+    price_cents integer CHECK (price_cents > 0),
+    price_source text,
+    CHECK ((price_cents IS NULL) = (price_source IS NULL)),
+    enabled boolean NOT NULL DEFAULT true,
+    scenes text[] NOT NULL CHECK (scenes <@ ARRAY['search', 'feed']),
+    starts_at timestamptz,
+    ends_at timestamptz,
+    CHECK (starts_at < ends_at),
+    bid_cents integer NOT NULL CHECK (bid_cents > 0),
+    budget_cents integer NOT NULL CHECK (budget_cents >= 0),
+    frequency_cap integer NOT NULL CHECK (frequency_cap > 0),
+    frequency_window_seconds integer NOT NULL CHECK (frequency_window_seconds > 0)
+);

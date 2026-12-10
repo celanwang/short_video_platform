@@ -64,6 +64,10 @@ def watched_actions(events, videos):
                 "segment_id": segment.id, "start_ms": segment.start_ms, "end_ms": segment.end_ms,
                 "text": f"{segment.transcript} {segment.action}".strip(),
                 "covered_ms": covered_ms, "rewatch_ms": rewatch_ms,
+                "covered_intervals": [(max(left, segment.start_ms), min(right, segment.end_ms))
+                                      for left, right in covered if left < segment.end_ms and right > segment.start_ms],
+                "rewatched_intervals": [(max(left, segment.start_ms), min(right, segment.end_ms))
+                                        for left, right in rewatched if left < segment.end_ms and right > segment.start_ms],
                 "event_ids": [event["event_id"] for event in entry if (
                     event["type"] == "watch" and event["from_ms"] < segment.end_ms
                     and event["to_ms"] > segment.start_ms

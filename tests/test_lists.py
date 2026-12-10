@@ -17,8 +17,8 @@ def post_list(client, scene, key, body):
 def test_search_contract_and_source_session(client):
     assert client.post("/feed", json={}).status_code == 422
     initial = post_list(client, "feed", "same-key", {}).raise_for_status().json()
-    assert [item["video_id"] for item in initial["items"]] == ["A", "C", "B", "D"]
-    assert initial["items"][2]["ad"]["creative_id"] == "camp-kit"
+    assert [item["video_id"] for item in initial["items"]] == ["A", "B", "C", "D"]
+    assert all("ad" not in item for item in initial["items"])
     source = initial["items"][0]["entry_id"]
     assert source == f"{initial['request_id']}:1"
     body = {"query": QUERY, "source_entry_id": source}
@@ -52,7 +52,7 @@ def test_search_contract_and_source_session(client):
     assert saved["items"][0]["duration_ms"] == 60_000
 
 
-def test_concurrent_idempotent_feed_freezes_ad_token_and_order(client):
+def test_concurrent_idempotent_search_freezes_ad_token_and_order(client):
     assert client.get("/").status_code == 200
     cookie = client.cookies[COOKIE]
     barrier = Barrier(8)
@@ -60,12 +60,12 @@ def test_concurrent_idempotent_feed_freezes_ad_token_and_order(client):
     def request(_):
         with httpx.Client(base_url=str(client.base_url), cookies={COOKIE: cookie}) as same_session:
             barrier.wait(timeout=5)
-            return post_list(same_session, "feed", "parallel", {}).raise_for_status().json()
+            return post_list(same_session, "search", "parallel", {"query": "装备包多少钱"}).raise_for_status().json()
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         replies = list(pool.map(request, range(8)))
     assert all(reply == replies[0] for reply in replies)
-    assert len(replies[0]["items"][2]["ad"]["token"]) == 64
+    assert len(replies[0]["items"][0]["ad"]["token"]) == 64
     with connect() as conn:
         rows = conn.execute(
             "SELECT id FROM result_lists WHERE session_id = %s AND idempotency_key = 'parallel'",

@@ -163,12 +163,12 @@ def replay_cli(request_id):
 
 
 def test_camping_journey_and_ad_click(base_url, page):
-    with page.expect_response(lambda r: r.url.endswith("/media/C.mp4") and r.ok) as c:
+    with page.expect_response(lambda r: r.url.endswith("/media/B.mp4") and r.ok) as c:
         initial = initial_feed(page, base_url)
     assert c.value.body()[4:8] == b"ftyp"
     initial_id = initial["request_id"]
     initial_entry = initial["items"][0]["entry_id"]
-    assert initial["items"][1]["video_id"] == "C"
+    assert initial["items"][1]["video_id"] == "B"
     wait_position(page, 1.1, 3)
     page.get_by_role("button", name="暂停").click()
     restore_ms = page.locator("video").evaluate("(v) => v.currentTime")
@@ -207,7 +207,7 @@ def test_camping_journey_and_ad_click(base_url, page):
     assert feedback["actions"][0]["rewatch_ms"] < 200
     assert "C" in decided["decision"]["natural_order"]
     assert "C" not in feedback["seen_video_ids"]
-    assert decided["items"][-1]["ad"]["creative_id"] == "camp-kit"
+    assert all("ad" not in item for item in decided["items"])
     print(f"Confirmed rewatch replay: {refreshed['request_id']} ({seek['id']})")
 
     next_button = page.get_by_role("button", name="下一条 →")
@@ -218,8 +218,10 @@ def test_camping_journey_and_ad_click(base_url, page):
                      lambda rows: any(r["type"] == "impression" for r in rows))
     assert {(row["position"], row["type"]) for row in rows} == {(1, "impression")}
 
+    price = open_search(page, "这套装备包多少钱")
+    refreshed = return_to_feed(page, price)
     ad_index = next(index for index, item in enumerate(refreshed["items"]) if item.get("ad"))
-    for _ in range(ad_index):
+    for _ in range(ad_index + 1):
         next_button.click()
     expect(page.locator("#ad")).to_have_text("广告")
     expect(page.locator("#ad")).to_be_visible()
@@ -290,21 +292,14 @@ def test_timed_out_report_retries_same_event_after_fallback(base_url, page):
 
 def test_search_marks_sponsored_placement_before_playback(base_url, page):
     initial_feed(page, base_url)
-    search = open_search(page, "装备包")
-    sponsored, organic = search["items"]
-    assert sponsored["video_id"] == organic["video_id"] == "B"
+    search = open_search(page, "装备包多少钱")
+    [sponsored] = search["items"]
+    assert sponsored["video_id"] == "B"
     results = page.locator("#results li")
-    expect(results).to_have_count(2)
+    expect(results).to_have_count(1)
     expect(results.nth(0).locator(".ad")).to_have_text(sponsored["ad"]["label"])
     expect(results.nth(0).locator(".ad")).to_be_visible()
-    expect(results.nth(1).locator(".ad")).to_have_count(0)
     expect(page.locator("#stage")).to_have_attribute("data-entry-id", "")
-
-    results.nth(1).get_by_role("button").click()
-    expect(page.locator("#stage")).to_have_attribute("data-entry-id", organic["entry_id"])
-    expect(page.locator("#ad")).to_be_hidden()
-    expect(page.locator("#landing")).to_be_hidden()
-    wait_position(page, 0.2, 2)
 
     results.nth(0).get_by_role("button").click()
     expect(page.locator("#stage")).to_have_attribute("data-entry-id", sponsored["entry_id"])
@@ -333,10 +328,10 @@ def test_late_list_and_prefetch_leave_new_queue_intact(base_url, page):
         else:
             old_prefetch.append((route, route.fetch()))
 
-    page.route("**/media/C.mp4", hold_prefetch)
+    page.route("**/media/B.mp4", hold_prefetch)
     page.on("requestfailed", lambda request: failures.append(request.url))
     initial = initial_feed(page, base_url)
-    expect(page.locator("#next-title")).to_have_text("外帐搭法对比")
+    expect(page.locator("#next-title")).to_have_text(initial["items"][1]["title"])
     wait_position(page, 0.25, 3)
     assert old_prefetch and old_prefetch[0][1].ok
     first = open_search(page)
@@ -367,7 +362,7 @@ def test_late_list_and_prefetch_leave_new_queue_intact(base_url, page):
     ):
         stale_route.fulfill(response=stale_response)
     # The original byte fetch was already canceled when leaving the initial feed.
-    assert any(url.endswith("/media/C.mp4") for url in failures)
+    assert any(url.endswith("/media/B.mp4") for url in failures)
     old_prefetch[0][0].fulfill(response=old_prefetch[0][1])
 
     expect(page.locator("#stage")).to_have_attribute("data-entry-id", original)
@@ -379,10 +374,10 @@ def test_late_list_and_prefetch_leave_new_queue_intact(base_url, page):
 
 
 def test_failed_feed_refresh_withholds_stale_tail_until_retry_succeeds(base_url, page):
-    prefetched_c = []
-    page.on("request", lambda request: prefetched_c.append(request.url)
-            if request.url.endswith("/media/C.mp4") else None)
-    with page.expect_response(lambda r: r.url.endswith("/media/C.mp4") and r.ok):
+    prefetched_b = []
+    page.on("request", lambda request: prefetched_b.append(request.url)
+            if request.url.endswith("/media/B.mp4") else None)
+    with page.expect_response(lambda r: r.url.endswith("/media/B.mp4") and r.ok):
         initial = initial_feed(page, base_url)
     original_entry = initial["items"][0]["entry_id"]
     wait_position(page, 0.4, 3)
@@ -416,7 +411,7 @@ def test_failed_feed_refresh_withholds_stale_tail_until_retry_succeeds(base_url,
         wait_position(page, original_position - 0.08, original_position + 0.08)
         assert page.locator("video").evaluate("(v) => v.paused")
         assert len(failed_requests) == failure_count
-        assert len(prefetched_c) == 1
+        assert len(prefetched_b) == 1
     assert failed_requests == [{"source_request_id": search["request_id"]}] * 4
 
     allow_refresh = True

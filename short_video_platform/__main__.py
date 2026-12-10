@@ -2,6 +2,7 @@ import argparse
 import json
 from pathlib import Path
 
+from .advertising import seed_campaign
 from .catalog import media_dir, seed
 from .db import connect
 from .replay import replay
@@ -15,6 +16,7 @@ def initialize():
         conn.execute("SELECT pg_advisory_xact_lock(709835201)")
         conn.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
         seed(conn)
+        seed_campaign(conn)
 
 
 def main():

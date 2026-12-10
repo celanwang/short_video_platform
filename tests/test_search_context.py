@@ -116,7 +116,8 @@ def test_source_uses_distinct_evidence_from_the_same_generic_title(client, monke
             ("D", 4000),
         ]
         switched = search(client, "workshop-switch", SWITCH_TOPIC, source)
-        assert switched["items"] == []
+        assert [item["video_id"] for item in switched["items"] if item.get("ad")] == ["B"]
+        assert all(item.get("ad") for item in switched["items"])
         assert replay(switched["request_id"])["decision"]["query_plan"]["context"]["status"] == "standalone_query"
     finally:
         with connect() as conn:
@@ -146,6 +147,9 @@ def test_context_comparison_with_stub_and_timeout(client, monkeypatch):
             expected_stake = label == "explicit" or (label == "follow-up" and mode != "off")
             if expected_stake:
                 assert (result["items"][0]["video_id"], result["items"][0]["start_ms"]) == ("D", 4000)
+            elif label == "new-topic":
+                assert [item["video_id"] for item in result["items"] if item.get("ad")] == ["B"]
+                assert all(item.get("ad") for item in result["items"])
             else:
                 assert result["items"] == []
             assert (plan["rewrite"] is not None) == (mode == "rewrite" and label == "follow-up")
@@ -156,7 +160,8 @@ def test_context_comparison_with_stub_and_timeout(client, monkeypatch):
                     "query": "敲入地钉 固定帐篷", "model": "test-stub", "status": "used",
                 }
     switched = search(client, "explicit-topic-change", "刚才的地钉看完了，这个装备包多少钱", entry)
-    assert switched["items"] == []
+    assert [item["video_id"] for item in switched["items"] if item.get("ad")] == ["B"]
+    assert all(item.get("ad") for item in switched["items"])
     assert replay(switched["request_id"])["decision"]["query_plan"]["context"]["status"] == "standalone_query"
     monkeypatch.delenv("SEARCH_REWRITE_URL")
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
@@ -206,7 +211,9 @@ def test_bailian_rewrite_uses_watched_evidence_and_handles_empty_response(client
     assert plan["retrieval"].endswith(plan["rewrite"]["query"])
     switched = search(client, "bailian-switch", "刚才的地钉看完了，这个装备包多少钱", entry)
     plan = replay(switched["request_id"])["decision"]["query_plan"]
-    assert switched["items"] == [] and plan["rewrite"] is None
+    assert [item["video_id"] for item in switched["items"] if item.get("ad")] == ["B"]
+    assert all(item.get("ad") for item in switched["items"])
+    assert plan["rewrite"] is None
     assert plan["context"]["status"] == "standalone_query" and len(calls) == 1
 
     response["choices"].clear()
@@ -313,7 +320,8 @@ def test_live_bailian_source_query_switch_and_deadline(client, monkeypatch):
 
     switched = search(client, "live-switch", SWITCH_TOPIC, entry)
     switch_plan = replay(switched["request_id"])["decision"]["query_plan"]
-    assert switched["items"] == [] and switch_plan["rewrite"] is None
+    assert [item["video_id"] for item in switched["items"] if item.get("ad")] == ["B"]
+    assert all(item.get("ad") for item in switched["items"]) and switch_plan["rewrite"] is None
 
     monkeypatch.setenv("SEARCH_REWRITE_TIMEOUT_SECONDS", "0.001")
     timed_out = search(client, "live-timeout", WITH_LIMIT, entry)

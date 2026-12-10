@@ -2,9 +2,10 @@ import json
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from .advertising import SPONSOR_PRICE_CENTS
 from .catalog import media_dir
 from .identity import session_id, sign
 from .lists import router as lists
@@ -34,4 +35,6 @@ def player_page(request: Request):
 
 @app.get("/sponsor", include_in_schema=False)
 def sponsor():
-    return FileResponse(WEB / "sponsor.html")
+    page = (WEB / "sponsor.html").read_text(encoding="utf-8")
+    yuan, cents = divmod(SPONSOR_PRICE_CENTS, 100)
+    return HTMLResponse(page.replace("__SPONSOR_PRICE__", f"{yuan}.{cents:02d}"))

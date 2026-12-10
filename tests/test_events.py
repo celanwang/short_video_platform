@@ -82,11 +82,14 @@ def test_invalid_event_rejects_entire_batch(client, kind, extras, status):
 
 
 def test_ad_token_attribution_and_rejection_after_previous_insert(client):
-    initial = post_list(client, "feed", "first", {}).raise_for_status().json()
-    another_list = post_list(client, "feed", "another", {}).raise_for_status().json()
-    natural, _, ad, _ = initial["items"]
+    query = {"query": "装备包多少钱"}
+    initial = post_list(client, "search", "first", query).raise_for_status().json()
+    another_list = post_list(client, "search", "another", query).raise_for_status().json()
+    organic = post_list(client, "feed", "organic", {}).raise_for_status().json()
+    [ad] = initial["items"]
+    natural = organic["items"][0]
     token = ad["ad"]["token"]
-    wrong_entry = another_list["items"][2]
+    wrong_entry = another_list["items"][0]
     natural_watch = event(natural, "watch", from_ms=0, to_ms=60_000)
     for invalid in (event(ad, "ad_click", ad_token="非有效令牌"),
                     event(wrong_entry, "ad_click", ad_token=token),
@@ -101,31 +104,28 @@ def test_ad_token_attribution_and_rejection_after_previous_insert(client):
 
 
 def test_same_video_can_be_organic_or_sponsored_with_distinct_entries(client):
-    query = {"query": "装备包"}
+    query = {"query": "装备包多少钱"}
     first = post_list(client, "search", "kit-search", query).raise_for_status().json()
-    second = post_list(client, "search", "new-kit-search", query).raise_for_status().json()
-    sponsored, organic = first["items"]
+    second = post_list(client, "feed", "organic", {}).raise_for_status().json()
+    [sponsored] = first["items"]
+    organic = next(item for item in second["items"] if item["video_id"] == "B")
     assert sponsored["video_id"] == organic["video_id"] == "B"
     assert sponsored["play_url"] == organic["play_url"]
     assert sponsored["entry_id"] != organic["entry_id"]
     assert sponsored["ad"]["creative_id"] == "camp-kit"
+    assert sponsored["ad"]["campaign_id"] == "camp-kit-cpc"
     assert "ad" not in organic
     assert post_list(client, "search", "kit-search", query).json() == first
 
     token = sponsored["ad"]["token"]
-    other_sponsored = second["items"][0]
-    assert other_sponsored["ad"]["creative_id"] == "camp-kit"
-    assert other_sponsored["ad"]["token"] != token
     assert send(client, event(organic, "ad_click", ad_token=token)).status_code == 403
-    assert send(client, event(other_sponsored, "ad_click", ad_token=token)).status_code == 403
     assert stored_events(first["request_id"]) == stored_events(second["request_id"]) == []
 
     watch = event(organic, "watch", from_ms=0, to_ms=1_000)
     click = event(sponsored, "ad_click", ad_token=token)
     assert send(client, watch, click).status_code == 204
-    assert {(row["position"], row["type"]) for row in stored_events(first["request_id"])} == {
-        (2, "watch"), (1, "ad_click"),
-    }
+    assert [row["type"] for row in stored_events(first["request_id"])] == ["ad_click"]
+    assert [row["type"] for row in stored_events(second["request_id"])] == ["watch"]
 
 
 def test_session_and_position_checks_reject_whole_batch(client):

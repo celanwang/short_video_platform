@@ -6,8 +6,9 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .advertising import recall_campaigns
 from .db import connect
-from .decisions import CAMP_KIT_AD, advertisement, feed_sponsor, search_sponsor
+from .decisions import advertisement
 from .identity import session_id
 from .recommendation import recommend
 from .search.context import extend_plan
@@ -48,6 +49,7 @@ class FeedRequest(RequestBody):
 
 class Ad(BaseModel):
     creative_id: str
+    campaign_id: str | None = None
     label: str
     landing_url: str
     token: str
@@ -105,8 +107,8 @@ def make_item(session, request_id, position, video, candidate):
         "duration_ms": video["duration_ms"],
         "content_version": video["content_version"],
     }
-    if candidate.creative_id is not None:
-        item["ad"] = advertisement(session, entry_id, video["id"], candidate.creative_id)
+    if candidate.campaign is not None:
+        item["ad"] = advertisement(session, entry_id, candidate)
     if candidate.search_evidence is not None:
         item["evidence"] = candidate.search_evidence
     return item
@@ -128,7 +130,7 @@ def decision_for(conn, session, scene, query, source_entry, source_request):
         source = find_entry(conn, session, source_entry) if source_entry else None
         plan = extend_plan(conn, prepare(query), source)
         videos, choices, decision = search_catalog(conn, plan)
-        return videos, search_sponsor(query, choices), decision
+        return videos, choices, decision, plan.snapshot()
 
     videos = {row["id"]: row for row in conn.execute("SELECT * FROM videos ORDER BY id")}
     source = None
@@ -139,9 +141,8 @@ def decision_for(conn, session, scene, query, source_entry, source_request):
             raise HTTPException(422, "source_request_id must refer to a search")
         current_video = feed_origin(conn, session, source)
     choices, decision = recommend(conn, session, source, current_video, videos)
-    sponsor = decision["candidates"].get(CAMP_KIT_AD.video_id)
-    ad_eligible = sponsor and sponsor["filter"] in {None, "candidate_limit", "feed_limit"}
-    return videos, feed_sponsor(choices, ad_eligible), decision
+    query_plan = (source["decision"].get("query_plan") or prepare(source["query"]).snapshot()) if source else None
+    return videos, choices, decision, query_plan
 
 
 def get_list(session, scene, key, *, query=None, source_entry=None, source_request=None):
@@ -166,7 +167,7 @@ def get_list(session, scene, key, *, query=None, source_entry=None, source_reque
 
         request_id = uuid4().hex
         try:
-            videos, choices, decision = decision_for(conn, session, scene, *args)
+            videos, choices, decision, query_plan = decision_for(conn, session, scene, *args)
         except IndexUnavailable as exc:
             conn.execute("""
                 INSERT INTO search_failures (id, query, source_entry_id, decision)
@@ -180,6 +181,19 @@ def get_list(session, scene, key, *, query=None, source_entry=None, source_reque
                 503, {"code": "search_unavailable", "request_id": request_id},
                 headers={"Retry-After": "1"},
             ) from exc
+        paid_videos, paid, recall = recall_campaigns(
+            conn, session, scene, decision.get("source") or (
+                {"source_entry_id": source_entry} if source_entry else None
+            ), query_plan, decision.get("feedback"),
+        )
+        decision["natural_order"] = [choice.video_id for choice in choices]
+        decision["advertising"] = recall
+        if paid:
+            ad = paid[0]
+            videos = {**videos, ad.video_id: paid_videos[ad.video_id]}
+            natural = [choice for choice in choices if choice.video_id != ad.video_id]
+            position = 1 if scene == "feed" and natural else 0
+            choices = [*natural[:position], ad, *natural[position:]]
         items = [
             make_item(session, request_id, position, videos[candidate.video_id], candidate)
             for position, candidate in enumerate(choices, 1)

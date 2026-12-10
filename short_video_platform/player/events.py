@@ -49,7 +49,8 @@ def validate_event(event, item, session):
         ad = item.get("ad")
         if not ad or not event.ad_token:
             raise HTTPException(403, "Invalid ad token for entry")
-        expected = ad_token(session, event.entry_id, item["video_id"], ad["creative_id"])
+        expected = ad_token(session, event.entry_id, item["video_id"],
+                            ad["creative_id"], ad.get("campaign_id"))
         if not hmac.compare_digest(ad["token"], expected) or not hmac.compare_digest(
             event.ad_token.encode(), expected.encode()
         ):
