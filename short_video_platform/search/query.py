@@ -129,6 +129,8 @@ def resolved_specification_subject(plan):
     context = plan.context or {}
     if context.get("status") != "used" or not context.get("watch"):
         return None
+    if "product_reference" in context:
+        return context["product_reference"]["subject"]
     evidence = context["evidence"]
     return specification_subject_from_evidence(evidence["transcript"], evidence["action"])
 

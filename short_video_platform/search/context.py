@@ -8,8 +8,9 @@ from psycopg import sql
 from ..player.feedback_time import READ_TIME, TIME_POLICY, available_at
 from .content import Segment
 from .models import BAILIAN_MODEL_ID, ModelUnavailable, bailian_rewrite, model_request
-from .price import is_price_reference, price_subject_from_evidence
+from .price import _name_key, is_price_reference, price_subject_from_evidence
 from .query import prepare
+from .specifications import SPECIFICATION_QUESTIONS, specification_subject_from_evidence
 
 
 _REFERENT = re.compile(
@@ -22,7 +23,42 @@ _TIME_CODE = re.compile(r"\d{1,3}:\d{2}|[0-9]+\s*(?:ms|毫秒|秒)|第.{1,10}秒
 _WORD = re.compile(r"[\u3400-\u9fff]+|[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
 
 
-def observation(conn, snapshot, position, item):
+def overlap_for_watch(segments, watch):
+    overlaps = []
+    for segment in segments:
+        start = max(segment.start_ms, watch["from_ms"])
+        end = min(segment.end_ms, watch["to_ms"])
+        if start < end:
+            overlaps.append({
+                "segment_id": segment.id, "start_ms": segment.start_ms, "end_ms": segment.end_ms,
+                "transcript": segment.transcript, "action": segment.action,
+                "covered_from_ms": start, "covered_to_ms": end, "covered_ms": end - start,
+            })
+    return overlaps
+
+
+def select_product_evidence(context, overlaps, identify_product):
+    # Keep every positively covered annotation. Greater coverage chooses a
+    # representative only after all annotations confirm the same product.
+    overlaps.sort(key=lambda row: (row["start_ms"], row["end_ms"], row["segment_id"]))
+    for row in overlaps:
+        row["product_subject"] = identify_product(row["transcript"], row["action"])
+    subjects = {_name_key(row["product_subject"]) for row in overlaps if row["product_subject"]}
+    selected = max(overlaps, key=lambda row: (
+        row["covered_ms"], row["covered_to_ms"], row["start_ms"], row["segment_id"],
+    ))
+    subject = selected["product_subject"] if len(subjects) == 1 and all(
+        row["product_subject"] for row in overlaps
+    ) else None
+    reason = "consistent_subject" if subject else (
+        "different_subjects" if len(subjects) > 1 else "unidentified_segment"
+    )
+    context["covered_segments"] = overlaps
+    context["product_reference"] = {"subject": subject, "reason": reason}
+    return selected if subject or len(overlaps) == 1 else None
+
+
+def observation(conn, snapshot, position, item, *, identify_product=None):
     # One statement sees only events already committed when the read starts.
     captured = conn.execute(sql.SQL("""
         SELECT statement_timestamp() AS read_at, v.segments, ARRAY(
@@ -45,19 +81,18 @@ def observation(conn, snapshot, position, item):
     }
     segments = [Segment.from_record(record) for record in captured["segments"] or []]
     for watch in captured["watches"]:
-        overlaps = [
-            (min(segment.end_ms, watch["to_ms"]) - max(segment.start_ms, watch["from_ms"]), segment)
-            for segment in segments
-        ]
-        overlap, segment = max(overlaps, default=(0, None), key=lambda pair: pair[0])
-        if overlap > 0:
-            return {
-                **context, "status": "used", "watch": watch, "title": item["title"],
-                "evidence": {
-                    "segment_id": segment.id, "start_ms": segment.start_ms, "end_ms": segment.end_ms,
-                    "transcript": segment.transcript, "action": segment.action,
-                },
-            }
+        overlaps = overlap_for_watch(segments, watch)
+        if not overlaps:
+            continue
+        context["watch"] = watch
+        if identify_product:
+            selected = select_product_evidence(context, overlaps, identify_product)
+            if selected is None:
+                return {**context, "status": "ambiguous_product_reference"}
+        else:
+            selected = max(overlaps, key=lambda row: row["covered_ms"])
+        evidence = {key: selected[key] for key in ("segment_id", "start_ms", "end_ms", "transcript", "action")}
+        return {**context, "status": "used", "title": item["title"], "evidence": evidence}
     return {**context, "status": "no_watched_evidence"}
 
 
@@ -116,16 +151,22 @@ def extend_plan(conn, plan, source):
     if not follows_source or _NEW_TOPIC.search(plan.original) or (explicit_new_topic and not asks_price):
         return replace(plan, context={"source_entry_id": item["entry_id"], "status": "standalone_query"})
 
-    context = observation(conn, snapshot, position, item)
+    identify_product = None
+    if references_price or plan.specification_reference:
+        asks_specification = any(fact in SPECIFICATION_QUESTIONS for fact in plan.facts)
+        identify_product = specification_subject_from_evidence if asks_specification else price_subject_from_evidence
+    context = observation(conn, snapshot, position, item, identify_product=identify_product)
     if context["status"] != "used":
         return replace(plan, context=context)
 
-    evidence = context["evidence"]
-    if references_price:
-        subject = price_subject_from_evidence(evidence["transcript"], evidence["action"])
+    if identify_product:
+        subject = context["product_reference"]["subject"]
         if subject is None:
             return replace(plan, context=context)
-        plan = replace(plan, price_subject=subject, price_subject_source="watch")
+        if references_price:
+            plan = replace(plan, price_subject=subject, price_subject_source="watch")
+
+    evidence = context["evidence"]
     verification = " ".join(filter(None, (plan.retrieval, evidence["transcript"], evidence["action"])))
     plan = replace(plan, retrieval=verification, verification=verification, context=context)
     if mode == "source":
