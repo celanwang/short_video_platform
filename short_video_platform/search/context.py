@@ -3,6 +3,9 @@ import os
 import re
 import unicodedata
 
+from psycopg import sql
+
+from ..player.feedback_time import READ_TIME, TIME_POLICY, available_at
 from .content import Segment
 from .models import BAILIAN_MODEL_ID, ModelUnavailable, bailian_rewrite, model_request
 from .price import is_price_reference, price_subject_from_evidence
@@ -21,24 +24,23 @@ _WORD = re.compile(r"[\u3400-\u9fff]+|[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
 
 def observation(conn, snapshot, position, item):
     # One statement sees only events already committed when the read starts.
-    captured = conn.execute("""
+    captured = conn.execute(sql.SQL("""
         SELECT statement_timestamp() AS read_at, v.segments, ARRAY(
             SELECT jsonb_build_object('event_id', e.id, 'from_ms', e.from_ms, 'to_ms', e.to_ms)
             FROM player_events e
             WHERE e.request_id = %s AND e.position = %s AND e.type = 'watch'
-                AND e.received_at <= statement_timestamp()
-                -- The browser clock may lead PostgreSQL by a fraction of a second.
-                AND (e.occurred_at <= statement_timestamp()
-                     OR e.occurred_at <= e.received_at + interval '250 milliseconds')
+                AND ({available})
             ORDER BY e.occurred_at DESC, e.received_at DESC, e.id
             LIMIT 8
         ) AS watches
         FROM (VALUES (1)) AS capture(dummy)
         LEFT JOIN videos v ON v.id = %s AND v.is_visible AND v.content_version = %s
-        """, (snapshot["id"], position, item["video_id"], item.get("content_version"))).fetchone()
+        """).format(available=available_at(READ_TIME)),
+        (snapshot["id"], position, item["video_id"], item.get("content_version"))).fetchone()
     context = {
         "source_entry_id": item["entry_id"], "video_id": item["video_id"],
         "content_version": item.get("content_version"), "read_at": captured["read_at"].isoformat(),
+        "time_policy": TIME_POLICY,
         "visible_watches": captured["watches"],
     }
     segments = [Segment.from_record(record) for record in captured["segments"] or []]

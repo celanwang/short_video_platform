@@ -5,8 +5,11 @@ from dataclasses import replace
 from itertools import islice, zip_longest
 import re
 
+from psycopg import sql
+
 from .catalog import media_dir
 from .decisions import Candidate
+from .player.feedback_time import READ_TIME, TIME_POLICY, available_at
 from .player.watch import merge, overlap, watch_intervals
 from .search.content import Segment
 from .search.index import active_generation
@@ -30,18 +33,22 @@ COLD_NOVELTY_WEIGHT = 0.35
 
 
 def confirmed_feedback(conn, session):
-    return conn.execute("""
-        SELECT statement_timestamp() AS read_at, ARRAY(
-            SELECT jsonb_build_object(
+    # Both sets are captured by one PostgreSQL statement and one MVCC snapshot.
+    return conn.execute(sql.SQL("""
+        SELECT statement_timestamp() AS read_at,
+            COALESCE(array_agg(jsonb_build_object(
                 'event_id', e.id, 'entry_id', item->>'entry_id', 'video_id', item->>'video_id',
                 'content_version', item->'content_version', 'type', e.type,
                 'from_ms', e.from_ms, 'to_ms', e.to_ms)
-            FROM result_lists l JOIN player_events e ON e.request_id = l.id
-            CROSS JOIN LATERAL (SELECT l.items -> (e.position - 1) AS item) delivered
-            WHERE l.session_id = %s AND e.type IN ('impression', 'watch', 'seek')
-            ORDER BY e.occurred_at, e.received_at, e.id
-        ) AS events
-        """, (session,)).fetchone()
+                ORDER BY e.occurred_at, e.received_at, e.id)
+                FILTER (WHERE {available}), ARRAY[]::jsonb[]) AS events,
+            COALESCE(array_agg(e.id ORDER BY e.received_at, e.id)
+                FILTER (WHERE NOT ({available})), ARRAY[]::text[]) AS clock_ahead_event_ids
+        FROM result_lists l JOIN player_events e ON e.request_id = l.id
+        CROSS JOIN LATERAL (SELECT l.items -> (e.position - 1) AS item) delivered
+        WHERE l.session_id = %s AND e.type IN ('impression', 'watch', 'seek')
+            AND e.received_at <= statement_timestamp()
+        """).format(available=available_at(READ_TIME)), (session,)).fetchone()
 
 
 def watched_actions(events, videos):
@@ -419,8 +426,10 @@ def recommend(conn, session, source, current_video, videos):
                    "price_subject": price_subject, "price_subject_watch_event_id": price_subject_watch},
         "feedback": {
             "read_at": feedback["read_at"].isoformat(),
+            "time_policy": TIME_POLICY,
             "visible_event_ids": [event["event_id"] for event in events],
             "visible_watch_event_ids": visible_watch_ids,
+            "clock_ahead_event_ids": feedback["clock_ahead_event_ids"],
             "referenced_visible_watch_event_ids": [i for i in visible_watch_ids if i in referenced_watch_ids],
             "seen_video_ids": sorted(seen), "actions": actions, "ignored_entries": ignored,
         },

@@ -1,7 +1,10 @@
 """Read saved decisions and separately report feedback that arrived later."""
 
+from psycopg import sql
+
 from .db import connect
 from .mixing import compare_pages
+from .player.feedback_time import available_at
 
 
 def replay(request_id, *, compare=False):
@@ -28,14 +31,7 @@ def replay(request_id, *, compare=False):
         decision = saved["decision"]
         feedback = decision.get("feedback")
         if feedback and "visible_event_ids" in feedback:
-            saved["late_feedback_events"] = conn.execute("""
-                SELECT e.id AS event_id, e.request_id || ':' || e.position AS entry_id,
-                       e.type, e.from_ms, e.to_ms, e.occurred_at, e.received_at
-                FROM player_events e JOIN result_lists l ON l.id = e.request_id
-                WHERE l.session_id = %s AND e.type IN ('impression', 'watch', 'seek')
-                    AND e.occurred_at <= %s AND e.id <> ALL(%s::text[])
-                ORDER BY e.received_at, e.id
-                """, (session, feedback["read_at"], feedback["visible_event_ids"])).fetchall()
+            saved.update(feedback_diagnostics(conn, session, feedback))
             late = []
         else:
             late = legacy_late_rewatch(conn, saved, feedback)
@@ -56,6 +52,42 @@ def replay(request_id, *, compare=False):
         if "ad" in item:
             item["ad"].pop("token", None)
     return {**saved, "late_rewatch_events": late}
+
+
+def feedback_diagnostics(conn, session, feedback):
+    policy = feedback.get("time_policy")
+    cutoff = sql.SQL("%(cutoff)s::timestamptz")
+    late = sql.SQL("e.occurred_at <= {}").format(cutoff)
+    if policy:
+        # A row inserted by the cutoff may have committed afterward. Apply the
+        # saved clock tolerance to it, without treating later actions as late
+        # just because their receipt and occurrence timestamps are close.
+        late = sql.SQL("({} OR ({}))").format(
+            late, available_at(cutoff, client_ahead_ms=policy["client_ahead_ms"]),
+        )
+    rows = conn.execute(sql.SQL("""
+        SELECT e.id AS event_id, e.request_id || ':' || e.position AS entry_id,
+               e.type, e.from_ms, e.to_ms, e.occurred_at, e.received_at,
+               e.id = ANY(%(ahead)s::text[]) AS clock_ahead
+        FROM player_events e JOIN result_lists l ON l.id = e.request_id
+        WHERE l.session_id = %(session)s AND e.type IN ('impression', 'watch', 'seek')
+            AND e.id <> ALL(%(visible)s::text[])
+            AND (({late}) OR e.id = ANY(%(ahead)s::text[]))
+        ORDER BY e.received_at, e.id
+        """).format(late=late), {
+            "session": session, "cutoff": feedback["read_at"],
+            "visible": feedback["visible_event_ids"],
+            "ahead": feedback.get("clock_ahead_event_ids", []) if policy else [],
+        }).fetchall()
+    diagnostics = {"late_feedback_events": []}
+    if policy:
+        diagnostics["clock_ahead_feedback_events"] = []
+    for row in rows:
+        if row.pop("clock_ahead"):
+            diagnostics["clock_ahead_feedback_events"].append(row)
+        else:
+            diagnostics["late_feedback_events"].append(row)
+    return diagnostics
 
 
 def legacy_late_rewatch(conn, saved, feedback):
