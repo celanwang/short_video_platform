@@ -6,7 +6,7 @@ import re
 
 from .catalog import media_dir
 from .decisions import Candidate
-from .player.watch import overlap, watch_intervals
+from .player.watch import merge, overlap, watch_intervals
 from .search.content import Segment
 from .search.index import active_generation
 from .search.lexical import terms
@@ -14,7 +14,7 @@ from .search.query import prepare, supports_facts
 from .search.vespa_client import IndexUnavailable, Vespa, namespace
 
 
-VERSION = "session-content-v2"
+VERSION = "session-content-v3"
 CANDIDATE_LIMIT = 8
 NATURAL_LIMIT = 4
 WATCH_TERM_LIMIT = 96
@@ -22,6 +22,9 @@ HISTORY_TERM_RESERVE = 32
 HISTORY_MATCH_WEIGHT = 0.5
 WEIGHTS = {"original": 0.60, "watch": 0.30, "base": 0.10}
 QUESTION_FILLER = re.compile(r"刚才|刚刚|前面|那个|这套|这个|怎么|怎样|如何|请问|[吗呢]")
+COLD_QUALITY_WEIGHTS = {"description_detail": 0.35, "timed_coverage": 0.25,
+                        "title_detail": 0.10, "duration": 0.30}
+COLD_NOVELTY_WEIGHT = 0.35
 
 
 def confirmed_feedback(conn, session):
@@ -82,18 +85,23 @@ def watched_actions(events, videos):
 def eligible_catalog(videos, current_video, seen):
     eligible, excluded = [], {}
     root = media_dir()
+    playable = {}
     for video_id, video in videos.items():
-        media = (root / video["media_key"]).resolve()
         if video_id == current_video:
             excluded[video_id] = "current_video"
         elif video_id in seen:
             excluded[video_id] = "already_exposed"
         elif not video["is_visible"]:
             excluded[video_id] = "hidden"
-        elif not media.is_relative_to(root) or not media.is_file():
-            excluded[video_id] = "media_unavailable"
         else:
-            eligible.append(video_id)
+            key = video["media_key"]
+            if key not in playable:
+                media = (root / key).resolve()
+                playable[key] = media.is_relative_to(root) and media.is_file()
+            if playable[key]:
+                eligible.append(video_id)
+            else:
+                excluded[video_id] = "media_unavailable"
     return eligible, excluded
 
 
@@ -222,13 +230,61 @@ def passages(video):
                "text": f"{segment.transcript} {segment.action}".strip()}
 
 
+def cold_start_pool(base, videos):
+    # Compare editorial completeness and avoid repeated topics in the same page.
+    profiles, topics, qualities, neighbors = {}, {}, {}, {}
+    for vid in base:
+        video = videos[vid]
+        title, description = set(terms(video["title"])), set(terms(video["description"]))
+        segments = [Segment.from_record(record) for record in video["segments"]]
+        annotated = merge((segment.start_ms, segment.end_ms) for segment in segments)
+        duration = video["duration_ms"]
+        profile = {
+            "description_detail": min(len(description) / 20, 1.0),
+            "timed_coverage": overlap(annotated, 0, duration) / duration,
+            "title_detail": min(len(title) / 10, 1.0),
+            "duration": min(duration / 60_000, 1.0),
+        }
+        profiles[vid] = profile
+        qualities[vid] = sum(value * COLD_QUALITY_WEIGHTS[name] for name, value in profile.items())
+        topics[vid] = title | description
+        neighbors[vid] = (0.0, None)
+
+    def priority(vid):
+        return (1 - COLD_NOVELTY_WEIGHT) * qualities[vid] + COLD_NOVELTY_WEIGHT * (1 - neighbors[vid][0])
+
+    pool, details = [], []
+    while neighbors and len(pool) < CANDIDATE_LIMIT:
+        # Identical media can tie; use the ID only after stable content fields.
+        vid = min(neighbors, key=lambda key: (-priority(key), videos[key]["title"].casefold(),
+                                             videos[key]["description"], videos[key]["media_key"], key))
+        similarity, nearest = neighbors[vid]
+        details.append({
+            "video_id": vid, "features": profiles[vid], "metadata_score": round(qualities[vid], 6),
+            "novelty": round(1 - similarity, 6), "similar_to_video_id": nearest,
+            "score": round(priority(vid), 6),
+        })
+        pool.append(vid)
+        del neighbors[vid]
+        for other, (maximum, _) in neighbors.items():
+            shared = len(topics[vid] & topics[other])
+            similarity = shared / max(1, len(topics[vid]) + len(topics[other]) - shared)
+            if similarity > maximum:
+                neighbors[other] = (similarity, vid)
+    return pool, {
+        "quality_weights": COLD_QUALITY_WEIGHTS, "novelty_weight": COLD_NOVELTY_WEIGHT,
+        "selected": details,
+    }
+
+
 def lexical_score(query, tokens):
     common = len(query & tokens)
     return 0.75 * common / len(query) + 0.25 * common / max(1, len(tokens)) if query else 0.0
 
 
-def score_candidate(video, plan, original_terms, actions, weights):
-    material = [(passage, set(terms(passage["text"]))) for passage in passages(video)]
+def score_candidate(video, plan, original_terms, actions, weights, base_score=0.5):
+    material = ([(passage, set(terms(passage["text"]))) for passage in passages(video)]
+                if original_terms or actions else [])
     original, original_evidence = 0.0, None
     for passage, tokens in material:
         score = lexical_score(original_terms, tokens)
@@ -248,7 +304,7 @@ def score_candidate(video, plan, original_terms, actions, weights):
                 watched = score
                 watch_evidence = {"entry_id": action["entry_id"], "segment_id": action["segment_id"],
                                   "recency_weight": recency_weight, "candidate": passage}
-    scores = {"original": original, "watch": watched, "base": 0.5}
+    scores = {"original": original, "watch": watched, "base": base_score}
     contributions = {name: round(value * weights[name], 6) for name, value in scores.items()}
     return {
         "scores": {name: round(value, 6) for name, value in scores.items()},
@@ -280,13 +336,16 @@ def recommend(conn, session, source, current_video, videos):
         "rewrite": unique_terms(used_rewrite),
     }
     channels, failures, index = retrieve_channels(conn, queries, videos, excluded)
-    pool = candidate_pool(channels, base)
     active = {"original": bool(queries["original"]), "watch": bool(actions), "base": True}
+    cold = not any(queries.values())
+    pool, cold_trace = cold_start_pool(base, videos) if cold else (candidate_pool(channels, base), None)
+    base_scores = {row["video_id"]: row["score"] for row in cold_trace["selected"]} if cold else {}
     scale = sum(WEIGHTS[name] for name, present in active.items() if present)
     weights = {name: (value / scale if active[name] else 0.0) for name, value in WEIGHTS.items()}
-    scored = {vid: score_candidate(videos[vid], plan, set(queries["original"]), action_terms, weights)
+    scored = {vid: score_candidate(videos[vid], plan, set(queries["original"]), action_terms, weights,
+                                   base_scores.get(vid, 0.5))
               for vid in pool}
-    ranked = sorted(pool, key=lambda vid: (-scored[vid]["total"], vid))
+    ranked = pool if cold else sorted(pool, key=lambda vid: (-scored[vid]["total"], vid))
     natural = ranked[:NATURAL_LIMIT]
 
     sources = defaultdict(list)
@@ -323,6 +382,7 @@ def recommend(conn, session, source, current_video, videos):
             "seen_video_ids": sorted(seen), "actions": actions, "ignored_entries": ignored,
         },
         "channels": channels, "channel_failures": failures, "watch_recall": watch_recall,
+        "cold_start": cold_trace,
         "candidate_limit": CANDIDATE_LIMIT, "natural_limit": NATURAL_LIMIT,
         "candidates": candidates, "natural_order": natural,
     }

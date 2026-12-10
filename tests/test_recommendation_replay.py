@@ -69,11 +69,19 @@ def submit(client, scene, key, **body):
     return post_list(client, scene, key, body).raise_for_status().json()
 
 
+def offered_item(client, initial, video_id, query):
+    item = next((item for item in initial["items"] if item["video_id"] == video_id), None)
+    if item is not None:
+        return item
+    results = submit(client, "search", f"fixture-{video_id}", query=query)
+    return next(item for item in results["items"] if item["video_id"] == video_id)
+
+
 def stake_session(client, repeat):
     # The same source action and exact media chronology in each held-out variant.
     client.cookies.clear()
     initial = submit(client, "feed", "initial")
-    stake = next(item for item in initial["items"] if item["video_id"] == "D")
+    stake = offered_item(client, initial, "D", "地钉怎么固定帐篷")
     before = datetime.fromisoformat(database_now()) - timedelta(minutes=1)
     records = [
         event(stake, "impression", occurred_at=before.isoformat()),
@@ -226,7 +234,7 @@ def test_empty_search_can_use_watch_without_rewriting_scores(client, feed_catalo
         if "scores" in left and "scores" in right:
             assert left["scores"] == right["scores"] and left["total"] == right["total"]
 
-    comparison = next(item for item in initial["items"] if item["video_id"] == "C")
+    comparison = offered_item(client, initial, "C", "高低外帐搭法对比")
     assert "C" not in with_rewrite["feedback"]["seen_video_ids"]
     assert with_rewrite["candidates"]["C"]["sources"]
     assert send(client, event(comparison, "impression")).status_code == 204
