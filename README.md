@@ -184,6 +184,12 @@ uv run --locked pytest -q -s tests/test_feed_pagination.py tests/test_feed_brows
 
 测试在独立命名空间中生成可区分的露营 MP4，使用 Chromium 跑完搭帐篷、搜索地钉、返回、重看营绳和刷到耗尽的路径。同一组候选分别在有无新观看时请求续页，逐页检查曝光、候选顺序和前页归因。回放中的 `previous_feed_request_id` 指向直接前页，`source_request_id` 指向继承的搜索，`decision.feedback.visible_watch_event_ids` 列出该页的决策实际读到的观看事件。`decision.pagination.prior_video_ids` 记录已送达且仍留在浏览器队列中的视频，`pending_video_ids` 记录其中尚未确认曝光的部分。
 
+```sh
+uv run --locked pytest -q -s tests/test_recommendation_deep_recall.py
+```
+
+深页测试逐页确认曝光，并对照固定的前 16 条索引命中。实际推荐按合格且不同的视频计数，候选不足时才向后补召。各路共用 600 毫秒 Vespa 预算，每路最多查询四次。原词一路最多检查 128 条原始命中，排序候选池仍为 8 条。索引耗尽、预算用完或检索失败时，保留已取得的候选，再用可播放的基础候选补足。`decision.retrieval` 保存各路的窗口偏移、原始命中数、排除原因、查询耗时和停止原因。
+
 ## 接口与本地规则
 
 | 接口 | 请求 |

@@ -1,10 +1,11 @@
-from collections import Counter
+import json
 from time import perf_counter
 from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 import pytest
 
+from short_video_platform import recommendation
 from short_video_platform.db import connect
 from short_video_platform.replay import replay
 from short_video_platform.search.index import index_catalog
@@ -79,9 +80,30 @@ def test_deep_pages_use_all_relevant_available_videos_before_general_fallback(cl
     assert len(pages) == 10
     displayed = set()
     for depth, ids, _, snapshot, http_ms in pages:
-        raw = snapshot["decision"]["channels"]["original"]
-        print(f"page={depth} videos={ids} topic_remaining={len(deep_catalog - displayed)} "
-              f"hits={len(raw)} reasons={dict(Counter(hit['filter'] for hit in raw))} feed_ms={http_ms}")
+        decision = snapshot["decision"]
+        lane = decision["retrieval"]["original"]
+        remaining = deep_catalog - displayed
+        scored = {video_id for video_id, candidate in decision["candidates"].items() if "scores" in candidate}
+        windows = lane["windows"]
+        assert windows[0]["offset"] == 0 and windows[0]["limit"] == 16
+        assert lane["request_count"] <= 4 and lane["raw_hits"] <= 128
+        assert decision["candidate_limit"] == 8
+        assert lane["raw_hits"] == lane["eligible_videos"] + sum(lane["filters"].values())
+        if depth <= 3:
+            assert lane["request_count"] == 1 and lane["stop"] == "target_met"
+        if depth == 5:
+            assert windows[0]["filters"] == {"already_exposed": 16}
+            assert windows[1]["offset"] == 16 and windows[1]["eligible_added"] >= 4
+            assert lane["request_count"] == 2
+        if depth == 8:
+            assert lane["request_count"] >= 2 and remaining <= scored
+        print("DEEP_RECALL " + json.dumps({
+            "page": depth, "request_id": snapshot["request_id"],
+            "previous_feed_request_id": snapshot.get("previous_feed_request_id"),
+            "source_request_id": snapshot["source_request_id"], "videos": ids,
+            "topic_remaining": len(remaining), "topic_in_pool": len(remaining & scored),
+            "feed_ms": http_ms, **lane,
+        }, ensure_ascii=False))
         if depth <= 8:
             assert len(ids) == 4 and set(ids) <= deep_catalog
             displayed.update(ids)
@@ -136,6 +158,19 @@ def test_watch_backfill_counts_distinct_videos_and_keeps_pending_items_out(clien
         following_videos = {item["video_id"] for item in following["items"]}
         assert len(following_videos) == 4 and not following_videos.intersection(videos)
         assert following_videos <= deep_catalog
+
+        new_topic = submit(client, "search", "recent-tarp", query="雨天怎么搭外帐")
+        tarp = next(item for item in new_topic["items"] if item["video_id"] == "A")
+        new_watch = event(tarp, "watch", from_ms=35000, to_ms=48000, occurred_at=database_now())
+        assert send(client, new_watch).status_code == 204
+        mixed = submit(client, "feed", "watch-with-history", previous_feed_request_id=following["request_id"])
+        decision = replay(mixed["request_id"])["decision"]
+        recent, history = (decision["retrieval"][name] for name in ("recent_watch", "history_watch"))
+        assert recent["windows"][0]["limit"] == 12
+        assert history["windows"][0]["limit"] == 4 and history["windows"][0]["eligible_added"] == 0
+        assert history["request_count"] > 1 and history["eligible_videos"] >= 2
+        assert any(hit["lane"] == "history" and hit["video_id"] in deep_catalog and hit["filter"] is None
+                   for hit in decision["channels"]["watch"])
     finally:
         with connect() as conn:
             conn.execute("DELETE FROM videos WHERE id = ANY(%s)", (extras,))
@@ -161,3 +196,38 @@ def test_backfill_error_keeps_initial_matches_and_records_degradation(client, de
     lane = decision["retrieval"]["original"]
     assert lane["stop"] == "error" and lane["request_count"] == 2
     assert lane["eligible_videos"] == 4 and lane["raw_hits"] == 16
+
+
+@pytest.mark.parametrize("bound", ["deadline", "window_budget"])
+def test_backfill_stops_at_shared_deadline_or_window_budget(client, deep_catalog, monkeypatch, bound):
+    pages = topic_pages(client, count=5)
+    for _ in range(4):
+        next(pages)
+
+    search = Vespa.search
+    simulated_time = [1.0]
+    first_window = []
+
+    def search_past_saturation(self, *args, **kwargs):
+        offset = kwargs.get("offset")
+        if not offset:
+            first_window.extend(search(self, *args, **kwargs))
+            if bound == "deadline":
+                simulated_time[0] += 0.7
+            return first_window
+        return [first_window[0]] * kwargs["limit"]
+
+    monkeypatch.setattr(recommendation, "monotonic", lambda: simulated_time[0])
+    monkeypatch.setattr(Vespa, "search", search_past_saturation)
+    _, ids, seen, snapshot, _ = next(pages)
+    assert len(ids) == 4 and set(ids).isdisjoint(seen)
+    decision = snapshot["decision"]
+    lane = decision["retrieval"]["original"]
+    assert lane["stop"] == bound and lane["eligible_videos"] == 0
+    if bound == "deadline":
+        assert lane["raw_hits"] == 16 and lane["request_count"] == 1
+        assert "original" in decision["channel_failures"]
+    else:
+        assert lane["raw_hits"] == 128 and lane["request_count"] == 4
+        assert lane["filters"] == {"already_exposed": 128}
+        assert decision["channel_failures"] == {}
