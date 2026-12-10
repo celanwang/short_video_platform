@@ -78,10 +78,12 @@ def test_vespa_generation_build_change_delete_unpublish_and_recover(
         stake = query("地钉操作特写", latest["generation"])
         assert any(hit["video_id"] == "D" for hit in stake)
         assert not any(hit["video_id"] == "D" and hit.get("segment_id") for hit in stake)
-        assert query("调整潜水面罩", latest["generation"])[0]["video_id"] == "index-test"
-        assert query("调整潜水面罩", latest["generation"]) == query(
-            "调整潜水面罩", latest["generation"]
-        )
+        mask = query("调整潜水面罩", latest["generation"])
+        assert mask[0]["video_id"] == "index-test"
+        again = query("调整潜水面罩", latest["generation"])
+        # BM25 corpus statistics are shared by namespaces and can change while a
+        # previous generation is being removed. Check the ordered document IDs.
+        assert [hit["search_id"] for hit in mask] == [hit["search_id"] for hit in again]
 
 
 def test_vector_search_applies_duration_before_budget_and_falls_back_on_timeout(
