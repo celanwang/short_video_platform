@@ -2,12 +2,12 @@
 
 Short video playback, search, recommendations, and ads.
 
-单机短视频平台，当前提供可播放的搜索结果和推荐流。浏览器用 HTML5 video 播放本地 MP4，FastAPI 提供列表和事件接口，PostgreSQL 保存视频、列表快照和播放事件。自然搜索使用单节点 Vespa。推荐和广告由本地规则提供。[视频搜索设计](https://q0kyes8lnt5.feishu.cn/wiki/CkJBwLE37iLRDikwNIzcTQfznIc) · [播放器设计](https://q0kyes8lnt5.feishu.cn/wiki/Ms3Qw6zqbiWigCk8aYqcNntdnXA)
+单机短视频平台，当前提供可播放的搜索结果和推荐流。浏览器用 HTML5 video 播放本地 MP4，FastAPI 提供列表和事件接口，PostgreSQL 保存视频、列表快照和播放事件。搜索和自然推荐使用单节点 Vespa，广告由本地规则提供。[视频搜索设计](https://q0kyes8lnt5.feishu.cn/wiki/CkJBwLE37iLRDikwNIzcTQfznIc) · [播放器设计](https://q0kyes8lnt5.feishu.cn/wiki/Ms3Qw6zqbiWigCk8aYqcNntdnXA) · [会话推荐设计](https://q0kyes8lnt5.feishu.cn/wiki/VCIRwAuGVi2GtEkiXeLcRW5Gn6e)
 
 ## 项目目录
 
 - `short_video_platform/player/` 包含浏览器播放器、待发事件队列及事件写入接口。
-- `short_video_platform/lists.py` 编排搜索与推荐列表，`decisions.py` 提供推荐和广告规则。
+- `short_video_platform/lists.py` 编排搜索与推荐列表，`recommendation.py` 读取反馈并生成自然队列，`decisions.py` 处理广告展示。
 - `short_video_platform/search/` 包含索引、中文词法检索、证据校验和起播定位。
 - `catalog.py`、`db.py`、`schema.sql` 和 `replay.py` 管理素材、存储与请求回放，位于平台包根目录。
 - `tests/` 覆盖接口、数据库和真实浏览器交互。
@@ -73,11 +73,11 @@ uv run --locked --extra search-models uvicorn short_video_platform.search.model_
 
 1. 打开页面，推荐流从外帐教程 A 开始播放，下一条显示自然对比 C。此时 C 已开始预取。
 2. 输入 “雨天怎么搭外帐”，点击搜索，打开标有 `0:35` 的结果。教程 A 共 60 秒，从第 35 秒开始播放。
-3. 播到约 `0:48` 时，把 **播放进度** 向后拖到 `0:35`，然后点 **返回推荐流**。原展示项和离开时的位置恢复，下一条应为地钉操作特写 D。
-4. 点击 **下一条** 播放 D，再继续到商品视频 B。B 的广告标识在标题上方，**查看商品** 打开本地落地页。播放器的播放、暂停和滑块照常可用。
+3. 播到约 `0:48` 时，把 **播放进度** 向后拖到 `0:35`，然后点 **返回推荐流**。原展示项和离开时的位置恢复，下一条按本次搜索和已确认观看重新排序。
+4. 点击 **下一条** 消费新队列。商品视频 B 的广告标识在标题上方，**查看商品** 打开本地落地页。播放器的播放、暂停和滑块照常可用。
 5. 搜索 “装备包” 可看到同一条商品视频的两种展示。带广告标识的结果在列表和播放页都显示标识，自然结果使用普通播放入口。
 
-进度条支持键盘调节。曝光要求当前视频在前台、至少 50% 可见且连续满足 1 秒，口径版本为 `visible-v1`。时间位置以整数毫秒记录。播放满 15 秒可分段上报，暂停、缓冲、切到后台、拖动和切换时会结算当前区间。
+进度条支持键盘调节。曝光要求当前视频在前台、至少 50% 可见且连续满足 1 秒，口径版本为 `visible-v1`。观看以整数毫秒记录。播放满 15 秒可分段上报，暂停、缓冲、切到后台、完全离开视口、拖动和切换时会结算当前区间。
 
 ## 测试
 
@@ -90,7 +90,7 @@ uv run --locked pytest -q
 
 Linux 缺少浏览器系统依赖时，可用 `uv run --locked playwright install --with-deps chromium`。也可用 `PLAYWRIGHT_CHANNEL=chrome` 运行已安装的 Google Chrome。仅运行数据库、媒体和接口用例时，执行 `uv run --locked pytest -q --ignore=tests/test_browser.py`。
 
-测试连接真实 PostgreSQL 和 Vespa，使用临时 schema、媒体目录和索引命名空间，结束后清理测试索引和 schema。数据库账号需要能创建 schema。浏览器用例涵盖 C 预取零曝光、A 自动定位零主动 seek、回拖与恢复、D 的新列表归因、B 的广告动作和自然播完。故障用例可单独运行：
+测试连接真实 PostgreSQL 和 Vespa，使用临时 schema、媒体目录和索引命名空间，结束后清理测试索引和 schema。数据库账号需要能创建 schema。Chromium 用例涵盖预取零曝光、搜索跳转的实际呈现帧、离屏时长排除、回拖与恢复、新列表曝光归因、广告点击和自然播完。故障用例可单独运行：
 
 ```sh
 uv run --locked pytest -q -s tests/test_browser.py -k 'timed_out or late_list or failed_feed_refresh'
@@ -156,9 +156,9 @@ REQUEST_ID='替换为响应中的 request_id'
 uv run --locked python -m short_video_platform replay "$REQUEST_ID"
 ```
 
-输出为 JSON，`items` 按当时返回的顺序列出展示项、起播点和广告身份。采用回看的决策记录 `decision.rule = "tutorial_rewatch"` 与实际采用的 `rewatch_event_id`，默认决策记录 `search_return_default`。
+回放从数据库读取当时的 `items`、素材和排序版本、来源搜索、原词与已采用的改写、候选来源、分数贡献和过滤原因。自然顺序保存在 `decision.natural_order`，包含广告的实际展示顺序保存在 `items`。
 
-新的搜后推荐在 `decision.feedback` 保存读取开始时间和同一条 PostgreSQL 查询实际看到的回看事件 ID。已发生、但在这次查询中尚不可见的回看列入 `late_rewatch_events`，其中包括已写入但仍未提交的事件。旧快照仍可回放，对迟到反馈沿用按收发时间估算的口径。
+`decision.feedback` 冻结同一条 PostgreSQL 查询实际看到的事件。已发生但查询时仍不可见的事件可在 `late_feedback_events` 中诊断，历史顺序保持原样。旧决策仍使用原有的 `late_rewatch_events` 字段。回放直接读取快照。
 
 ## 接口与本地规则
 
@@ -172,6 +172,7 @@ uv run --locked python -m short_video_platform replay "$REQUEST_ID"
 - 列表请求携带 `Idempotency-Key`。相同会话、接口、键和请求内容会取回原列表，且保留广告令牌。同键内容改变返回 409。可选字段缺省与 `null` 等价。
 - 展示项以原样 `entry_id` 关联保存的列表位置。客户端发送 `event_id`、`entry_id`、`type`、带时区的 `occurred_at`，并按类型提供 `from_ms`、`to_ms` 或 `ad_token`。一次事务写入整批。已保存的事件 ID 内容冲突返回 409，每个展示项只保存一次有效曝光。
 - 搜索返回自然项的起播点，回放记录素材版本、证据区间及文字、排名依据和索引版本。无证据时返回 200 和空列表，索引故障返回 503 与一个可回放的失败请求 ID，原键可以重试。
-- 推荐首次顺序为 A、C、B、D。搜后根据当次搜索已提交的 A 向后 seek 优先返回未曝光的 D，默认优先返回 C。已曝光视频从后续推荐中移除。每个候选展示可选关联创意，有创意才签发广告令牌。令牌绑定会话、展示项、视频和创意。
+- 推荐合并原词、已看动作和已采用的搜索改写三路 BM25 结果，再用可播放的基础候选补足。正常权重为原词 0.60、观看 0.30、基础 0.10。缺少信号时按请求归一化。同一动作的分段 watch 先合并覆盖，再计算回拖后实际再次播过的部分。改写只参与召回。当前、已曝光、下架或无法播放的素材从自然队列中排除。
+- 广告在自然排序之后混排。每个候选展示可选关联创意，有创意才签发广告令牌。令牌绑定会话、展示项、视频和创意。
 - 返回时事件发送窗口为 900 毫秒。超时后先用服务端已确认状态取推荐，浏览器保留原 ID 并自动重试。待发队列保存在同会话的当前浏览器标签页中，刷新页面可恢复。
 - 搜后刷新推荐失败时，播放器保留恢复后的视频与播放状态，并显示重试入口。新的待播列表成功加载后，切换和预取才恢复。

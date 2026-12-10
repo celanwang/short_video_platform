@@ -5,6 +5,7 @@ import httpx
 
 from short_video_platform.db import connect
 from short_video_platform.identity import COOKIE
+from short_video_platform.replay import replay
 
 QUERY = "雨天怎么搭外帐"
 
@@ -71,3 +72,20 @@ def test_concurrent_idempotent_feed_freezes_ad_token_and_order(client):
             (cookie.split(".")[0],),
         ).fetchall()
     assert rows == [{"id": replies[0]["request_id"]}]
+
+
+def test_feed_keeps_natural_candidates_when_vespa_is_unavailable(client, monkeypatch):
+    initial = post_list(client, "feed", "first", {}).raise_for_status().json()
+    search = post_list(client, "search", "query", {
+        "query": QUERY, "source_entry_id": initial["items"][0]["entry_id"],
+    }).raise_for_status().json()
+
+    monkeypatch.setenv("VESPA_URL", "http://127.0.0.1:1")
+    fresh = post_list(client, "feed", "return", {
+        "source_request_id": search["request_id"],
+    }).raise_for_status().json()
+    assert fresh["items"]
+    assert all(item["video_id"] != "A" for item in fresh["items"])
+    decision = replay(fresh["request_id"])["decision"]
+    assert "index" in decision["channel_failures"]
+    assert all(decision["candidates"][vid]["sources"] == ["base"] for vid in decision["natural_order"])

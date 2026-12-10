@@ -22,8 +22,8 @@ def test_replay_uses_the_feedback_visible_during_recommendation(client, monkeypa
     feed_body = {"source_request_id": search["request_id"]}
     entry = search["items"][0]
     occurred_at = database_now()
-    pending = event(entry, "seek", from_ms=48_000, to_ms=35_000, occurred_at=occurred_at)
-    between_read_and_save = event(entry, "seek", from_ms=49_000, to_ms=35_000,
+    pending = event(entry, "watch", from_ms=35_000, to_ms=43_000, occurred_at=occurred_at)
+    between_read_and_save = event(entry, "watch", from_ms=43_000, to_ms=48_000,
                                   occurred_at=occurred_at)
     inserted = Event()
     allow_commit = Event()
@@ -54,7 +54,7 @@ def test_replay_uses_the_feedback_visible_during_recommendation(client, monkeypa
             allow_commit.set()
             assert committing.result().status_code == 204
             assert send(client, between_read_and_save).status_code == 204
-            subsequent_action = event(entry, "seek", from_ms=50_000, to_ms=35_000,
+            subsequent_action = event(entry, "watch", from_ms=48_000, to_ms=50_000,
                                       occurred_at=database_now())
             assert send(client, subsequent_action).status_code == 204
         finally:
@@ -63,12 +63,12 @@ def test_replay_uses_the_feedback_visible_during_recommendation(client, monkeypa
         first = returning.result().raise_for_status().json()
 
     first_replay = replay(first["request_id"])
-    assert first_replay["decision"]["rule"] == "search_return_default"
-    assert [item["video_id"] for item in first_replay["items"]] == ["C", "B", "D", "A"]
+    assert first_replay["decision"]["rule"] == "session_content"
     feedback = first_replay["decision"]["feedback"]
-    assert feedback["visible_rewatch_event_ids"] == []
+    assert feedback["visible_watch_event_ids"] == []
+    assert first_replay["decision"]["weights"]["watch"] == 0
     first_read = datetime.fromisoformat(feedback["read_at"])
-    late_pending, late_between = first_replay["late_rewatch_events"]
+    late_pending, late_between = first_replay["late_feedback_events"]
     assert late_pending["event_id"] == pending["event_id"]
     assert late_between["event_id"] == between_read_and_save["event_id"]
     assert late_pending["received_at"] < first_read < late_between["received_at"]
@@ -77,13 +77,14 @@ def test_replay_uses_the_feedback_visible_during_recommendation(client, monkeypa
     second = post_list(client, "feed", "after", feed_body).raise_for_status().json()
     second_replay = replay(second["request_id"])
     decision = second_replay["decision"]
-    assert decision["rule"] == "tutorial_rewatch"
-    assert decision["rewatch_event_id"] == subsequent_action["event_id"]
-    assert decision["feedback"]["visible_rewatch_event_ids"] == [
-        subsequent_action["event_id"], between_read_and_save["event_id"], pending["event_id"],
+    assert decision["feedback"]["visible_watch_event_ids"] == [
+        pending["event_id"], between_read_and_save["event_id"], subsequent_action["event_id"],
     ]
-    assert second_replay["items"][0]["video_id"] == "D"
-    assert second_replay["late_rewatch_events"] == []
+    assert decision["feedback"]["actions"][0]["covered_ms"] == 13_000
+    assert decision["weights"]["watch"] == 0.30
+    assert second_replay["late_feedback_events"] == []
+    assert post_list(client, "feed", "before", feed_body).raise_for_status().json() == first
+    assert replay(first["request_id"]) == first_replay
 
 
 def test_replay_still_reads_legacy_search_return(client):
@@ -93,12 +94,13 @@ def test_replay_still_reads_legacy_search_return(client):
     }).raise_for_status().json()
     request_id = feed["request_id"]
     with connect() as conn:
-        conn.execute("UPDATE result_lists SET decision = decision - 'feedback' WHERE id = %s",
-                     (request_id,))
+        conn.execute("""
+            UPDATE result_lists SET decision = '{"rule":"search_return_default"}' WHERE id = %s
+            """, (request_id,))
     seek = event(search["items"][0], "seek", from_ms=48_000, to_ms=35_000)
     assert send(client, seek).status_code == 204
 
     saved = replay(request_id)
     assert saved["decision"]["rule"] == "search_return_default"
-    assert [item["video_id"] for item in saved["items"]] == ["C", "B", "D", "A"]
+    assert [item["entry_id"] for item in saved["items"]] == [item["entry_id"] for item in feed["items"]]
     assert [row["event_id"] for row in saved["late_rewatch_events"]] == [seek["event_id"]]

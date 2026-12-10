@@ -1,4 +1,4 @@
-"""Deterministic local adapters for recommendation and advertising."""
+"""Shared placements and the local advertising adapter."""
 
 from dataclasses import dataclass
 
@@ -13,10 +13,7 @@ class Candidate:
     search_evidence: dict | None = None
 
 
-TUTORIAL = Candidate("A")
-COMPARISON = Candidate("C")
 CAMP_KIT_AD = Candidate("B", creative_id="camp-kit")
-STAKE = Candidate("D")
 CREATIVES = {"camp-kit": {"label": "广告", "landing_url": "/sponsor"}}
 
 
@@ -26,42 +23,11 @@ def search_sponsor(query, choices):
     return choices
 
 
-def recommend(conn, session, source, current_video):
-    feedback = conn.execute(
-        """
-        SELECT statement_timestamp() AS read_at,
-            COALESCE(array_agg(DISTINCT l.items -> (e.position - 1) ->> 'video_id')
-                FILTER (WHERE e.type = 'impression'), '{}') AS seen,
-            COALESCE(array_agg(e.id ORDER BY e.received_at DESC, e.id)
-                FILTER (WHERE e.type = 'seek'), '{}') AS rewatch_ids
-        FROM player_events e JOIN result_lists l ON l.id = e.request_id
-        WHERE l.session_id = %s AND
-            (e.type = 'impression' OR
-                (l.id = %s AND e.type = 'seek' AND e.from_ms > e.to_ms
-                    AND l.items -> (e.position - 1) ->> 'video_id' = 'A'))
-        """,
-        (session, source),
-    ).fetchone()
-    seen = set(feedback["seen"])
-    seen.add(current_video)
-    rewatch_ids = feedback["rewatch_ids"]
-    if source and rewatch_ids and "D" not in seen:
-        order = (STAKE, COMPARISON, CAMP_KIT_AD, TUTORIAL)
-        decision = {"rule": "tutorial_rewatch", "rewatch_event_id": rewatch_ids[0]}
-    elif source:
-        order = (COMPARISON, CAMP_KIT_AD, STAKE, TUTORIAL)
-        decision = {"rule": "search_return_default"}
-    else:
-        order = (TUTORIAL, COMPARISON, CAMP_KIT_AD, STAKE)
-        decision = {"rule": "feed_default"}
-    if source:
-        # Membership captures the rows visible to this single PostgreSQL read,
-        # including when an event was inserted but its transaction was still open.
-        decision["feedback"] = {
-            "read_at": feedback["read_at"].isoformat(),
-            "visible_rewatch_event_ids": rewatch_ids,
-        }
-    return [candidate for candidate in order if candidate.video_id not in seen], decision
+def feed_sponsor(choices, eligible):
+    if not eligible:
+        return choices
+    natural = [choice for choice in choices if choice.video_id != CAMP_KIT_AD.video_id]
+    return [*natural[:2], CAMP_KIT_AD, *natural[2:]]
 
 
 def ad_token(session, entry_id, video_id, creative_id):

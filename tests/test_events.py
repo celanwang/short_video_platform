@@ -6,6 +6,7 @@ import pytest
 
 from short_video_platform.db import connect
 from short_video_platform.identity import COOKIE
+from short_video_platform.replay import replay
 from test_lists import QUERY, post_list
 
 
@@ -54,13 +55,11 @@ def test_intervals_retry_exposure_and_committed_recommendation(client):
     refreshed = post_list(client, "feed", "after-search", {
         "source_request_id": request_id,
     }).raise_for_status().json()
-    assert refreshed["items"][0]["video_id"] == "D"
-    with connect() as conn:
-        decision = conn.execute("SELECT decision FROM result_lists WHERE id = %s",
-                                (refreshed["request_id"],)).fetchone()["decision"]
-    assert decision["rewatch_event_id"] in {
-        row["id"] for row in stored_events(request_id) if row["type"] == "seek"
-    }
+    assert all(item["video_id"] != "A" for item in refreshed["items"])
+    decision = replay(refreshed["request_id"])["decision"]
+    assert decision["feedback"]["visible_watch_event_ids"] == [watch["event_id"]]
+    [action] = decision["feedback"]["actions"]
+    assert action["covered_ms"] == 13_000 and action["rewatch_ms"] == 0
 
 
 @pytest.mark.parametrize("kind,extras,status", [

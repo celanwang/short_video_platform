@@ -184,7 +184,7 @@ def test_camping_journey_and_ad_click(base_url, page):
     rewatch(page)
     refreshed = return_to_feed(page, search)
 
-    expect(page.locator("#next-title")).to_have_text("地钉操作特写")
+    expect(page.locator("#next-title")).to_have_text(refreshed["items"][0]["title"])
     assert current_entry(page) == initial_entry
     wait_position(page, restore_ms - 0.08, restore_ms + 0.08)
     assert page.locator("video").evaluate("(v) => v.paused")
@@ -201,15 +201,18 @@ def test_camping_journey_and_ad_click(base_url, page):
     assert sum(w["to_ms"] - w["from_ms"] for w in watches) < 14_200
 
     decided = replay_cli(refreshed["request_id"])
-    assert decided["decision"]["rule"] == "tutorial_rewatch"
-    assert decided["decision"]["rewatch_event_id"] == seek["id"]
-    assert decided["items"][0]["video_id"] == "D"
+    assert decided["decision"]["rule"] == "session_content"
+    feedback = decided["decision"]["feedback"]
+    assert seek["id"] in feedback["visible_event_ids"]
+    assert feedback["actions"][0]["rewatch_ms"] < 200
+    assert "C" in decided["decision"]["natural_order"]
+    assert "C" not in feedback["seen_video_ids"]
     assert decided["items"][-1]["ad"]["creative_id"] == "camp-kit"
     print(f"Confirmed rewatch replay: {refreshed['request_id']} ({seek['id']})")
 
     next_button = page.get_by_role("button", name="下一条 →")
     next_button.click()
-    expect(page.locator("h1")).to_have_text("地钉操作特写")
+    expect(page.locator("h1")).to_have_text(refreshed["items"][0]["title"])
     assert current_entry(page) == refreshed["items"][0]["entry_id"]
     rows = wait_rows(page, refreshed["request_id"],
                      lambda rows: any(r["type"] == "impression" for r in rows))
@@ -268,8 +271,8 @@ def test_timed_out_report_retries_same_event_after_fallback(base_url, page):
     assert any(url.endswith("/events") for url in failures)
     assert not any(r["type"] == "seek" for r in stored_events(search["request_id"]))
     before = replay_cli(fallback["request_id"])
-    assert before["decision"]["rule"] == "search_return_default"
-    assert before["late_rewatch_events"] == []
+    assert before["decision"]["rule"] == "session_content"
+    assert before["late_feedback_events"] == []
 
     allow_delivery = True
     rows = wait_rows(page, search["request_id"], lambda rows: any(r["type"] == "seek" for r in rows))
@@ -278,7 +281,9 @@ def test_timed_out_report_retries_same_event_after_fallback(base_url, page):
     after = replay_cli(fallback["request_id"])
     assert after["decision"] == before["decision"]
     assert after["items"] == before["items"]
-    assert [event["event_id"] for event in after["late_rewatch_events"]] == [seek["id"]]
+    assert [event["event_id"] for event in after["late_feedback_events"] if event["type"] == "seek"] == [
+        seek["id"],
+    ]
     print(f"Late rewatch replay: {fallback['request_id']} ({seek['id']})")
     expect(page.locator("#next-title")).to_have_text("外帐搭法对比")
 
@@ -352,7 +357,7 @@ def test_late_list_and_prefetch_leave_new_queue_intact(base_url, page):
     second = open_tutorial(page, fast=True)
     rewatch(page)
     new = return_to_feed(page, second)
-    expect(page.locator("#next-title")).to_have_text("地钉操作特写")
+    expect(page.locator("#next-title")).to_have_text(new["items"][0]["title"])
     assert old_list[0][1].json()["items"][0]["video_id"] == "C"
 
     stale_route, stale_response = old_list[0]
@@ -424,7 +429,7 @@ def test_failed_feed_refresh_withholds_stale_tail_until_retry_succeeds(base_url,
     assert current_entry(page) == original_entry
     next_button.click()
     assert current_entry(page) == next_entry
-    expect(page.locator("#stage")).to_have_attribute("data-video-id", "D")
+    expect(page.locator("#stage")).to_have_attribute("data-video-id", refreshed["items"][0]["video_id"])
     rows = wait_rows(page, refreshed["request_id"],
                      lambda rows: any(row["type"] == "impression" for row in rows))
     assert {(row["position"], row["type"]) for row in rows} == {(1, "impression")}

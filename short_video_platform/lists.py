@@ -7,8 +7,9 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .db import connect
-from .decisions import advertisement, recommend, search_sponsor
+from .decisions import CAMP_KIT_AD, advertisement, feed_sponsor, search_sponsor
 from .identity import session_id
+from .recommendation import recommend
 from .search.context import extend_plan
 from .search.query import prepare
 from .search.service import search_catalog
@@ -111,6 +112,17 @@ def make_item(session, request_id, position, video, candidate):
     return item
 
 
+def feed_origin(conn, session, search):
+    """Follow search-to-search links back to the feed item the UI restores."""
+    origin = None
+    while search["source_entry_id"]:
+        search, _, item = find_entry(conn, session, search["source_entry_id"])
+        origin = item["video_id"]
+        if search["scene"] == "feed":
+            break
+    return origin
+
+
 def decision_for(conn, session, scene, query, source_entry, source_request):
     if scene == "search":
         source = find_entry(conn, session, source_entry) if source_entry else None
@@ -118,19 +130,18 @@ def decision_for(conn, session, scene, query, source_entry, source_request):
         videos, choices, decision = search_catalog(conn, plan)
         return videos, search_sponsor(query, choices), decision
 
-    videos = {
-        row["id"]: row for row in conn.execute("SELECT * FROM videos WHERE is_visible ORDER BY id")
-    }
+    videos = {row["id"]: row for row in conn.execute("SELECT * FROM videos ORDER BY id")}
+    source = None
     current_video = None
     if source_request:
         source = list_for_session(conn, session, source_request)
         if source["scene"] != "search":
             raise HTTPException(422, "source_request_id must refer to a search")
-        if source["source_entry_id"]:
-            _, _, current = find_entry(conn, session, source["source_entry_id"])
-            current_video = current["video_id"]
-    choices, decision = recommend(conn, session, source_request, current_video)
-    return videos, [choice for choice in choices if choice.video_id in videos], decision
+        current_video = feed_origin(conn, session, source)
+    choices, decision = recommend(conn, session, source, current_video, videos)
+    sponsor = decision["candidates"].get(CAMP_KIT_AD.video_id)
+    ad_eligible = sponsor and sponsor["filter"] in {None, "candidate_limit", "feed_limit"}
+    return videos, feed_sponsor(choices, ad_eligible), decision
 
 
 def get_list(session, scene, key, *, query=None, source_entry=None, source_request=None):
