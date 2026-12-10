@@ -16,10 +16,11 @@ from .search.index import active_generation
 from .search.lexical import terms
 from .search.price import is_price_reference, match_price, price_subject_from_evidence, price_subject_from_query
 from .search.query import prepare, supports_facts
+from .search.specifications import SPECIFICATION_QUESTIONS, match_specifications
 from .search.vespa_client import IndexUnavailable, Vespa, namespace
 
 
-VERSION = "session-content-v4"
+VERSION = "session-content-v5"
 CANDIDATE_LIMIT = 8
 NATURAL_LIMIT = 4
 WATCH_TERM_LIMIT = 96
@@ -91,6 +92,11 @@ def watched_actions(events, videos):
     return actions, ignored
 
 
+def media_available(root, key):
+    media = (root / key).resolve()
+    return media.is_relative_to(root) and media.is_file()
+
+
 def eligible_catalog(videos, current_video, seen):
     eligible, excluded = [], {}
     root = media_dir()
@@ -105,8 +111,7 @@ def eligible_catalog(videos, current_video, seen):
         else:
             key = video["media_key"]
             if key not in playable:
-                media = (root / key).resolve()
-                playable[key] = media.is_relative_to(root) and media.is_file()
+                playable[key] = media_available(root, key)
             if playable[key]:
                 eligible.append(video_id)
             else:
@@ -230,15 +235,22 @@ def candidate_pool(channels, base, limit=CANDIDATE_LIMIT):
     return list(merged)[:limit]
 
 
-def passages(video, *, for_price=False):
-    if not for_price:
+def passages(video, *, for_facts=False):
+    if not for_facts:
         yield {"field": "title", "text": video["title"]}
     if video["description"]:
-        yield {"field": "description", "text": video["description"]}
+        description = video["description"]
+        yield {"field": "description", "text": description,
+               **({"fields": {"description": description}} if for_facts else {})}
     for segment in map(Segment.from_record, video["segments"]):
-        separator = "\n" if for_price else " "
+        fields = {"transcript": segment.transcript, "action": segment.action}
+        if for_facts:
+            yield {"field": "segment", "segment_id": segment.id,
+                   "start_ms": segment.start_ms, "end_ms": segment.end_ms, "fields": fields,
+                   "text": "\n".join(filter(None, fields.values()))}
+            continue
         yield {"field": "segment", "segment_id": segment.id,
-               "text": separator.join(filter(None, (segment.transcript, segment.action)))}
+               "text": " ".join(filter(None, fields.values()))}
 
 
 def cold_start_pool(base, videos):
@@ -309,38 +321,81 @@ def recommendation_price_subject(plan, context, actions):
     return (subject, watched) if subject else (None, None)
 
 
-def original_match(video, plan, tokens, material, price_subject):
-    if "price" in plan.facts:
-        if not price_subject:
-            return 0.0, None
-        trusted = list(passages(video, for_price=True))
-        # A title can help find a product. Only its trusted evidence can quote it.
-        quote = match_price(price_subject, "\n".join(item["text"] for item in trusted))
-        if not quote:
-            return 0.0, None
-        other_facts = replace(plan, facts=tuple(fact for fact in plan.facts if fact != "price"))
-        matches = (
-            (0.8 + 0.2 * lexical_score(tokens, set(terms(passage["text"]))),
-             {**passage, "price": quote})
-            for passage in trusted if quote["text"] in passage["text"]
-            and supports_facts(other_facts, passage["text"])
-        )
-        return max(matches, default=(0.0, None), key=lambda match: match[0])
+def recommendation_specification_subject(plan, searched, context, actions, videos):
+    # Older search snapshots can still verify an explicit question. A missing
+    # decision about a reference cannot be filled in from later watches.
+    if "specification_subject" not in searched:
+        return plan.specification_subject, None
+    subject = searched["specification_subject"]
+    if not subject or plan.specification_subject:
+        return subject, None
 
+    watched = (context.get("watch") or {}).get("event_id")
+    evidence = context.get("evidence") or {}
+    video_id = context.get("video_id")
+    if context.get("status") != "used" or not watched or not any(
+        action["entry_id"] == context.get("source_entry_id")
+        and action["video_id"] == video_id
+        and action["content_version"] == context.get("content_version")
+        and action["segment_id"] == evidence.get("segment_id")
+        and watched in action["event_ids"]
+        for action in actions
+    ):
+        return None, None
+    if not media_available(media_dir(), videos[video_id]["media_key"]):
+        return None, None
+    return subject, watched
+
+
+def fact_proofs(plan, text):
+    quote = match_price(plan.price_subject, text) if "price" in plan.facts else None
+    if "price" in plan.facts and not quote:
+        return None
+    specifications = match_specifications(plan.specification_subject, text, facts=plan.facts)
+    if not supports_facts(plan, text, price_evidence=quote, specifications=specifications):
+        return None
+    return {
+        **({"price": quote} if quote else {}),
+        **({"specifications": specifications} if specifications else {}),
+    }
+
+
+def fact_match(video, plan, tokens):
+    # Require each fact in one candidate passage. Check the complete trusted
+    # material first so contradictory claims elsewhere cannot be ignored.
+    trusted = list(passages(video, for_facts=True))
+    if not fact_proofs(plan, "\n".join(passage["text"] for passage in trusted)):
+        return 0.0, None
+    matches = []
+    for passage in trusted:
+        proofs = fact_proofs(plan, passage["text"])
+        if not proofs:
+            continue
+        fields = passage["fields"]
+        if price := proofs.get("price"):
+            price["field"] = next(field for field, text in fields.items() if price["text"] in text)
+        for claim in proofs.get("specifications", {}).values():
+            claim["field"] = next(field for field, text in fields.items() if claim["text"] in text)
+        score = 0.8 + 0.2 * lexical_score(tokens, set(terms(passage["text"])))
+        matches.append((score, {**passage, **proofs}))
+    return max(matches, default=(0.0, None), key=lambda match: match[0])
+
+
+def original_match(video, plan, tokens, material):
+    if plan.facts:
+        return fact_match(video, plan, tokens)
     best, evidence = 0.0, None
     for passage, passage_tokens in material:
         score = lexical_score(tokens, passage_tokens)
-        if plan.facts:
-            score = 0.8 + 0.2 * score if score and supports_facts(plan, passage["text"]) else 0.0
         if score > best:
             best, evidence = score, passage
     return best, evidence
 
 
-def score_candidate(video, plan, original_terms, actions, weights, base_score=0.5, price_subject=None):
+def score_candidate(video, plan, original_terms, actions, weights, base_score=0.5):
     material = ([(passage, set(terms(passage["text"]))) for passage in passages(video)]
                 if original_terms or actions else [])
-    original, original_evidence = original_match(video, plan, original_terms, material, price_subject)
+    original, original_evidence = original_match(video, plan, original_terms, material)
 
     watched, watch_evidence = 0.0, None
     for action, action_terms, recency_weight in actions:
@@ -375,8 +430,20 @@ def recommend(conn, session, source, current_video, videos):
     query_plan = (source["decision"].get("query_plan") or {}) if source else {}
     original = (query_plan.get("original") or source["query"] or "") if source else ""
     plan = prepare(original)
+    if "facts" in query_plan:
+        plan = replace(plan, facts=tuple(query_plan["facts"]))
     context = query_plan.get("context") or {}
-    price_subject, price_subject_watch = recommendation_price_subject(plan, context, actions)
+    specification_subject, specification_subject_watch = None, None
+    asks_specification = any(fact in SPECIFICATION_QUESTIONS for fact in plan.facts)
+    if asks_specification:
+        specification_subject, specification_subject_watch = recommendation_specification_subject(
+            plan, query_plan, context, actions, videos,
+        )
+        price_subject = (query_plan.get("price_subject") or specification_subject) if "price" in plan.facts else None
+        price_subject_watch = specification_subject_watch if price_subject else None
+    else:
+        price_subject, price_subject_watch = recommendation_price_subject(plan, context, actions)
+    plan = replace(plan, specification_subject=specification_subject, price_subject=price_subject)
     rewrite = query_plan.get("rewrite")
     used_rewrite = rewrite["query"] if rewrite and rewrite.get("status") == "used" else ""
     queries = {
@@ -393,7 +460,7 @@ def recommend(conn, session, source, current_video, videos):
     scale = sum(WEIGHTS[name] for name, present in active.items() if present)
     weights = {name: (value / scale if active[name] else 0.0) for name, value in WEIGHTS.items()}
     scored = {vid: score_candidate(videos[vid], plan, set(queries["original"]), action_terms, weights,
-                                   base_scores.get(vid, 0.5), price_subject=price_subject)
+                                   base_scores.get(vid, 0.5))
               for vid in pool}
     ranked = pool if cold else sorted(pool, key=lambda vid: (-scored[vid]["total"], vid))
     natural = ranked[:NATURAL_LIMIT]
@@ -423,6 +490,10 @@ def recommend(conn, session, source, current_video, videos):
                    "current_video_id": current_video, "source_entry_id": source["source_entry_id"] if source else None,
                    "rewrite": rewrite, "rewrite_evidence": context.get("evidence"),
                    "rewrite_watch_event_id": (context.get("watch") or {}).get("event_id"),
+                   **({"search_specification_subject": query_plan.get("specification_subject"),
+                       "specification_subject": specification_subject,
+                       "specification_subject_watch_event_id": specification_subject_watch}
+                      if asks_specification else {}),
                    "price_subject": price_subject, "price_subject_watch_event_id": price_subject_watch},
         "feedback": {
             "read_at": feedback["read_at"].isoformat(),
