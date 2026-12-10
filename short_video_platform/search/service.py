@@ -35,8 +35,11 @@ def media_available(files, key):
     # not change which file the client will actually fetch.
     if unquote(key) != key or any(character in key for character in "?#\\\t\r\n"):
         return False
+    relative = os.path.normpath(key)
+    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+        return False
     try:
-        path, info = files.lookup_path(os.path.normpath(key))
+        path, info = files.lookup_path(relative)
         if info is None or not stat.S_ISREG(info.st_mode) or info.st_size == 0:
             return False
         with open(path, "rb") as stream:

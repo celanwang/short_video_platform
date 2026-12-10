@@ -141,3 +141,20 @@ def test_search_does_not_offer_nonservable_paths(client, missing_tutorial, repla
             path.rmdir()
         else:
             path.unlink()
+
+
+def test_media_key_cannot_point_outside_the_mount_even_when_link_returns_inside(client, alternate_tutorial):
+    root = media_dir()
+    link = root.parent / f"{uuid4().hex}.mp4"
+    link.symlink_to(root / "A.mp4")
+    try:
+        key = f"../{link.name}"
+        with connect() as conn:
+            conn.execute("UPDATE videos SET media_key = %s WHERE id = 'A'", (key,))
+            index_catalog(conn)
+        assert get_range(client, f"/media/{key}").status_code == 404
+        result = search(client, "media-key-outside-mount")
+        assert [(item["video_id"], item["start_ms"]) for item in result["items"]] == [("alternate", 4000)]
+        assert replay(result["request_id"])["decision"]["unplayable_video_ids"] == ["A"]
+    finally:
+        link.unlink()
