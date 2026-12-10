@@ -113,3 +113,19 @@ def test_search_return_keeps_only_the_prefix_up_to_the_restored_entry(client, ex
     assert not set(video_ids(returned)) & set(kept)
     assert set(video_ids(returned)) & set(video_ids(next_page)[1:])
     assert "previous_feed_request_id" not in saved
+
+
+def test_legacy_feed_snapshot_can_anchor_a_continuation(client, extra_feed_videos):
+    initial = list_response(client, "feed", "initial")
+    request_id = initial["request_id"]
+    with connect() as conn:
+        conn.execute("UPDATE result_lists SET decision = decision - 'pagination' WHERE id = %s", (request_id,))
+
+    assert list_response(client, "feed", "initial") == initial
+    legacy = replay(request_id)
+    assert "previous_feed_request_id" not in legacy and "pagination" not in legacy["decision"]
+    next_page = list_response(client, "feed", "next", previous_feed_request_id=request_id)
+    saved = replay(next_page["request_id"])
+    assert saved["previous_feed_request_id"] == request_id
+    assert saved["decision"]["pagination"]["prior_video_ids"] == video_ids(initial)
+    assert next_page["items"] and not set(video_ids(next_page)) & set(video_ids(initial))

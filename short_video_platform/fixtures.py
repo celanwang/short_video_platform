@@ -1,4 +1,4 @@
-"""Draw four portable, silent camping clips as repeatable H.264 fixtures."""
+"""Draw portable, silent camping clips as repeatable H.264 fixtures."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -16,6 +16,7 @@ PALETTES = {
     "B": ("#292b24", "#626045", "#f1ba85", "TRAIL KIT"),
     "C": ("#24383c", "#497079", "#a3dbc5", "TARP COMPARISON"),
     "D": ("#352c27", "#755643", "#ffbe80", "STAKE CLOSE-UP"),
+    "R": ("#293043", "#53577a", "#f4ca82", "GUYLINE TENSION"),
 }
 
 
@@ -90,7 +91,19 @@ def draw_stake(draw, frame, accent):
     return "Angle the stake away from the tarp"
 
 
-def make_frame(video_id, frame, count, action_start_ms):
+def draw_guyline(draw, frame, accent):
+    fraction = max(0, min(1, (frame / FPS - 4) / 10))
+    tarp(draw, 35, 320, 122, "#a88cc3", 67)
+    draw.line((282, 327, 300, 392), "#bd9179", width=11)
+    buckle = (210 + 45 * fraction, 360 - 44 * fraction)
+    draw.line([(123, 296), buckle, (285, 331)], fill="#f3dcab", width=5)
+    x, y = buckle
+    draw.rounded_rectangle((x - 13, y - 9, x + 13, y + 9), 4, outline=accent, width=4)
+    draw.line(((x, y + 9), (x - 22 - 17 * fraction, y + 33)), fill=accent, width=3)
+    return "Pull the line through the sliding buckle"
+
+
+def make_frame(video_id, frame, count, action_start_ms, heading=None):
     background, forest, accent, title = PALETTES[video_id]
     image = Image.new("RGB", (WIDTH, HEIGHT), background)
     draw = ImageDraw.Draw(image)
@@ -105,7 +118,7 @@ def make_frame(video_id, frame, count, action_start_ms):
     else:
         caption = SCENES[video_id](draw, frame, accent)
     text(draw, (21, 32), f"FIELD NOTES  /  {video_id}", 17, accent)
-    text(draw, (21, 65), title, 28)
+    text(draw, (21, 65), heading or title, 28)
     text(draw, (21, 485), caption, 19)
     text(draw, (21, 547), f"00:{frame // FPS:02}", 35)
     draw.rectangle((21, 600, 339, 604), fill=forest)
@@ -113,10 +126,10 @@ def make_frame(video_id, frame, count, action_start_ms):
     return image
 
 
-SCENES = {"B": draw_kit, "C": draw_comparison, "D": draw_stake}
+SCENES = {"B": draw_kit, "C": draw_comparison, "D": draw_stake, "R": draw_guyline}
 
 
-def generate_video(video_id, media_key, duration_ms, *, action_start_ms=35_000):
+def generate_video(video_id, media_key, duration_ms, *, action_start_ms=35_000, heading=None):
     output = media_dir()
     output.mkdir(parents=True, exist_ok=True)
     target = output / media_key
@@ -134,7 +147,8 @@ def generate_video(video_id, media_key, duration_ms, *, action_start_ms=35_000):
             stdin=subprocess.PIPE,
         ) as ffmpeg:
             for frame in range(frame_count):
-                ffmpeg.stdin.write(make_frame(video_id, frame, frame_count, action_start_ms).tobytes())
+                image = make_frame(video_id, frame, frame_count, action_start_ms, heading)
+                ffmpeg.stdin.write(image.tobytes())
             ffmpeg.stdin.close()
             if ffmpeg.wait():
                 raise RuntimeError(f"FFmpeg could not generate {media_key}")
