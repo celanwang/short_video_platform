@@ -57,7 +57,7 @@ uv run --locked --extra search-models uvicorn short_video_platform.search.model_
 uv run --locked --env-file .env uvicorn short_video_platform.app:app --host 127.0.0.1 --port 8000
 ```
 
-平台通过百炼的 OpenAI 兼容接口调用 `qwen3.8-flash`，发送原问题、视频标题和已观看片段的字幕与动作描述。百炼默认使用北京接入地址，可通过 `DASHSCOPE_BASE_URL` 指定以 `/compatible-mode/v1` 结尾的业务空间地址。改写默认超时 4 秒，可用 `SEARCH_REWRITE_TIMEOUT_SECONDS` 调整。超时、接口失败或缺少依据时，按原查询和可用来源继续检索。回放记录采用的改写、模型或降级原因。 [百炼模型说明](https://help.aliyun.com/zh/model-studio/qwen3-8-flash)
+平台通过百炼的 OpenAI 兼容接口调用 `qwen3.8-flash`，发送原问题、视频标题和已观看片段的字幕与动作描述。百炼默认使用北京接入地址，可通过 `DASHSCOPE_BASE_URL` 指定以 `/compatible-mode/v1` 结尾的业务空间地址。改写默认超时 4 秒，可用 `SEARCH_REWRITE_TIMEOUT_SECONDS` 调整。超时、接口失败或缺少依据时，按原查询和可用来源继续检索。回放通过 `original`、`context`、`verification`、`retrieval` 和 `rewrite` 分别保存原问、已确认的观看证据、核验文本、发给召回的文本和采用的改写。百炼尝试会记录提供方与模型，成功时还会记录服务返回的模型名（若提供）。[百炼模型说明](https://help.aliyun.com/zh/model-studio/qwen3-8-flash)
 
 使用本机模型时，在模型终端运行：
 
@@ -130,6 +130,8 @@ uv run --locked playwright install chromium
 SEARCH_REAL_REWRITE_TEST_URL=http://127.0.0.1:58081 \
   uv run --locked pytest -q -s tests/test_search_context.py
 ```
+
+比较旧筛选、经核实动作说明和判别式核验时，可在同一索引上运行 `search-eval --verify legacy action model --budget 4`。每题每轮召回一次，三种筛选共享候选和标注区间。
 
 每种召回策略最多输出 4 个视频或片段候选。重排对照复用同一次召回及同一批通过证据筛选的候选。JSON 按开发集与留出集分组，保存各查询的候选来源、结果与耗时。实验索引加入雨中风景反例，并在三个证据配置中统一排除简介。可用 `--split holdout` 只复现留出集。[本地验收记录](docs/search-evaluation.md)
 

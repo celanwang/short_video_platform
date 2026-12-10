@@ -25,6 +25,7 @@ RERANKER = Model("BAAI/bge-reranker-base",
 REWRITER = Model("Qwen/Qwen2.5-0.5B-Instruct",
                  "7ae557604adf67be50417f59c2c2f167def9a775", "greedy-32-v1")
 BAILIAN_REWRITER = "qwen3.8-flash"
+BAILIAN_MODEL_ID = f"dashscope/{BAILIAN_REWRITER}"
 BAILIAN_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 EMBEDDING_SIZE = 512
 QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
@@ -76,7 +77,11 @@ def bailian_rewrite(body, *, api_key, timeout):
         raise ModelUnavailable("invalid_rewrite_response") from exc
     if not isinstance(query, str) or not query.strip():
         raise ModelUnavailable("invalid_rewrite_response")
-    return {"version": f"dashscope/{BAILIAN_REWRITER}", "query": query.strip()}
+    result = {"version": BAILIAN_MODEL_ID, "query": query.strip()}
+    served = data.get("model")
+    if isinstance(served, str) and served.strip():
+        result["served_model"] = served.strip()[:200]
+    return result
 
 
 def embeddings(texts, *, query=False, timeout=1):

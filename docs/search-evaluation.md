@@ -89,3 +89,14 @@ uv run --locked python -m short_video_platform search-eval \\
 对照旧报告的 18 题规模和 10/12 首条可观看，本轮在固定扩充样本上的旧路径为 15/18。动作说明放行了两道内帐题，以及独立的“怎样让壶盖不往外滴水”。判别模型也找回三题，但在挂绳目的题中同时放行了拔绳和敲钉，在水壶目的题中同时放行了拆圈。三个方法的首条正确视频但起播点错误均为 0。
 
 默认路径采用经核实的动作说明。仅当用户询问目的、候选片段的动作标注明确描述效果，且目标和效果有分开的匹配文字时，才补充原证据筛选。已有字幕匹配、时长过滤、价格和等级证据及素材版本校验仍适用。Chromium 实测目的问法通过 `POST /search` 返回 A，点击后从 35 秒播放。当前结果仅覆盖合成数据和已有标注，小语料无法验证复杂语义、自然视频或线上 P95。
+
+## 百炼与回放字段
+
+在隔离 schema 通过真实 HTTP 搜索调用百炼 `qwen3.8-flash`。“刚才那个怎么固定，三分钟以内”采用改写“地钉 固定 帐篷”，返回 D 的 4 秒，时长上限保持 180,000 毫秒。本次端到端请求约 806 毫秒，样本 1 次。明确转问装备包价格返回空，未进入改写。将百炼调用时限设为 1 毫秒，触发 `model_timeout` 后仍依据原问和已确认观看区间返回 D 的 4 秒。以原幂等键重试复用了成功快照。
+
+推荐读取搜索快照时，`decision.query_plan.original` 是用户原问，`context.watch` / `context.evidence` 是当时已确认的事件和观看片段。只有 `rewrite.status == "used"` 时才有可复用的 `rewrite.query`。`verification` 采用原问题与观看证据，`retrieval` 再追加通过依据核验的改写。百炼的 `provider`、`model` 和可选的 `served_model` 位于 `rewrite`，超时记录尝试的配置模型。旧快照可继续读取，可选字段按缺省处理。仅见于视频标题的型号不能进入采用的改写。
+
+```sh
+SEARCH_TEST_BAILIAN=1 uv run --locked --env-file .env pytest -q -s \\
+  tests/test_search_context.py -k live_bailian
+```

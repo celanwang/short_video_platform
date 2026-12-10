@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from .content import Segment
-from .models import ModelUnavailable, bailian_rewrite, model_request
+from .models import BAILIAN_MODEL_ID, ModelUnavailable, bailian_rewrite, model_request
 from .query import prepare
 
 
@@ -66,7 +66,7 @@ def grounded_rewrite(plan, context, proposal):
         return ""
 
     evidence = context["evidence"]
-    sources = " ".join([plan.original, context["title"], evidence["transcript"], evidence["action"]])
+    sources = " ".join([plan.original, evidence["transcript"], evidence["action"]])
     normalized = unicodedata.normalize("NFKC", sources).casefold()
     source_words = set(_WORD.findall(normalized))
     fragments = []
@@ -125,20 +125,25 @@ def extend_plan(conn, plan, source):
         "transcript": evidence["transcript"][:1000], "action": evidence["action"][:1000],
     }
     timeout = float(os.environ.get("SEARCH_REWRITE_TIMEOUT_SECONDS", "1.5" if url else "4"))
+    identity = {"provider": "dashscope", "model": BAILIAN_MODEL_ID} if not url else {}
     try:
         if url:
             generated = model_request("/rewrite", payload, timeout=timeout, url=url)
         else:
             generated = bailian_rewrite(payload, api_key=api_key, timeout=timeout)
     except ModelUnavailable as exc:
-        return replace(plan, rewrite={"status": "fallback", "reason": str(exc)})
+        return replace(plan, rewrite={**identity, "status": "fallback", "reason": str(exc)})
 
     if not isinstance(generated, dict) or not isinstance(generated.get("version"), str):
-        return replace(plan, rewrite={"status": "fallback", "reason": "invalid_rewrite_response"})
+        return replace(plan, rewrite={
+            **identity, "status": "fallback", "reason": "invalid_rewrite_response",
+        })
+    identity["model"] = generated["version"][:200]
+    if not url and "served_model" in generated:
+        identity["served_model"] = generated["served_model"]
     grounded = grounded_rewrite(plan, context, generated.get("query"))
     if not grounded:
-        return replace(plan, rewrite={"status": "fallback", "reason": "rewrite_not_grounded",
-                                      "model": generated["version"][:200]})
+        return replace(plan, rewrite={**identity, "status": "fallback", "reason": "rewrite_not_grounded"})
     return replace(plan, retrieval=f"{verification} {grounded}", rewrite={
-        "status": "used", "model": generated["version"][:200], "query": grounded,
+        **identity, "status": "used", "query": grounded,
     })

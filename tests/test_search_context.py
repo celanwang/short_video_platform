@@ -174,7 +174,10 @@ def test_bailian_rewrite_uses_watched_evidence_and_handles_empty_response(client
     entry = stake_entry(client)
     assert send(client, watch(entry)).status_code == 204
 
-    response = {"choices": [{"message": {"content": "Q45 敲入地钉 固定帐篷"}}]}
+    response = {"model": "qwen3.8-flash-served", "choices": [
+        {"message": {"content": "Q45 敲入地钉 固定帐篷"}},
+    ]}
+    calls = []
 
     def complete(path, payload, *, timeout, url, headers):
         assert path == "/chat/completions"
@@ -186,6 +189,7 @@ def test_bailian_rewrite_uses_watched_evidence_and_handles_empty_response(client
         assert WITH_LIMIT in payload["messages"][1]["content"]
         assert "地钉操作特写" in payload["messages"][1]["content"]
         assert "敲入地钉" in payload["messages"][1]["content"]
+        calls.append(payload)
         return response
 
     monkeypatch.setattr("short_video_platform.search.models.model_request", complete)
@@ -193,17 +197,30 @@ def test_bailian_rewrite_uses_watched_evidence_and_handles_empty_response(client
     plan = replay(result["request_id"])["decision"]["query_plan"]
     assert plan["max_duration_ms"] == 180_000
     assert plan["rewrite"] == {
-        "status": "used", "model": "dashscope/qwen3.8-flash", "query": "敲入地钉 固定帐篷",
+        "status": "used", "provider": "dashscope", "model": "dashscope/qwen3.8-flash",
+        "served_model": "qwen3.8-flash-served", "query": "敲入地钉 固定帐篷",
     }
+    assert plan["original"] == WITH_LIMIT
+    assert plan["context"]["watch"]["event_id"]
+    assert plan["context"]["evidence"]["transcript"] in plan["verification"]
+    assert plan["retrieval"].endswith(plan["rewrite"]["query"])
+    switched = search(client, "bailian-switch", "刚才的地钉看完了，这个装备包多少钱", entry)
+    plan = replay(switched["request_id"])["decision"]["query_plan"]
+    assert switched["items"] == [] and plan["rewrite"] is None
+    assert plan["context"]["status"] == "standalone_query" and len(calls) == 1
 
     response["choices"].clear()
     fallback = search(client, "bailian-empty", WITH_LIMIT, entry)
     assert (fallback["items"][0]["video_id"], fallback["items"][0]["start_ms"]) == ("D", 4000)
     plan = replay(fallback["request_id"])["decision"]["query_plan"]
-    assert plan["rewrite"] == {"status": "fallback", "reason": "invalid_rewrite_response"}
+    assert plan["rewrite"] == {
+        "status": "fallback", "reason": "invalid_rewrite_response",
+        "provider": "dashscope", "model": "dashscope/qwen3.8-flash",
+    }
 
 
-def test_http_rewrite_timeout_preserves_verified_source_search(client, monkeypatch):
+@pytest.mark.parametrize("provider", ("local", "dashscope"))
+def test_http_rewrite_timeout_preserves_verified_source_search(client, monkeypatch, provider):
     class SlowRewrite(BaseHTTPRequestHandler):
         def do_POST(self):
             sleep(0.2)
@@ -219,7 +236,15 @@ def test_http_rewrite_timeout_preserves_verified_source_search(client, monkeypat
         thread.start()
         monkeypatch.setenv("SEARCH_CONTEXT", "rewrite")
         monkeypatch.setenv("SEARCH_REWRITE_TIMEOUT_SECONDS", "0.03")
-        monkeypatch.setenv("SEARCH_REWRITE_URL", f"http://127.0.0.1:{server.server_port}")
+        url = f"http://127.0.0.1:{server.server_port}"
+        expected_identity = {}
+        if provider == "local":
+            monkeypatch.setenv("SEARCH_REWRITE_URL", url)
+        else:
+            monkeypatch.delenv("SEARCH_REWRITE_URL", raising=False)
+            monkeypatch.setenv("DASHSCOPE_API_KEY", "test-key")
+            monkeypatch.setenv("DASHSCOPE_BASE_URL", url + "/compatible-mode/v1")
+            expected_identity = {"provider": "dashscope", "model": "dashscope/qwen3.8-flash"}
         try:
             result = search(client, "real-timeout", WITH_LIMIT, entry)
         finally:
@@ -227,13 +252,13 @@ def test_http_rewrite_timeout_preserves_verified_source_search(client, monkeypat
             thread.join()
     assert result["items"][0]["start_ms"] == 4000
     plan = replay(result["request_id"])["decision"]["query_plan"]
-    assert plan["rewrite"] == {"status": "fallback", "reason": "model_timeout"}
+    assert plan["rewrite"] == {**expected_identity, "status": "fallback", "reason": "model_timeout"}
     assert plan["max_duration_ms"] == 180_000
 
 
 def test_rewriter_drops_invented_model_numbers_and_rejects_time_or_relaxed_limits():
     plan = prepare(WITH_LIMIT)
-    context = {"title": "地钉特写", "evidence": {"transcript": "敲入地钉", "action": "拉紧营绳"}}
+    context = {"title": "合金型号 Q45", "evidence": {"transcript": "敲入地钉", "action": "拉紧营绳"}}
     assert grounded_rewrite(plan, context, "型号 Q45 敲入地钉") == "敲入地钉"
     assert grounded_rewrite(plan, context, "型号 Q45 敲入地钉 42 秒") == ""
     assert grounded_rewrite(plan, context, "敲入地钉 五分钟以内") == ""
@@ -262,3 +287,41 @@ def test_real_generator_side_by_side(client, monkeypatch):
                 assert plan["rewrite"]["status"] == "used"
             else:
                 assert plan["rewrite"] is None
+
+
+@pytest.mark.skipif(os.environ.get("SEARCH_TEST_BAILIAN") != "1", reason="optional live Bailian service")
+def test_live_bailian_source_query_switch_and_deadline(client, monkeypatch):
+    assert os.environ.get("DASHSCOPE_API_KEY")
+    monkeypatch.delenv("SEARCH_REWRITE_URL", raising=False)
+    monkeypatch.setenv("SEARCH_CONTEXT", "rewrite")
+    monkeypatch.setenv("SEARCH_REWRITE_TIMEOUT_SECONDS", "4")
+    entry = stake_entry(client)
+    watched = watch(entry, offset=-2)
+    assert send(client, watched).status_code == 204
+
+    started = perf_counter()
+    followed = search(client, "live-followup", WITH_LIMIT, entry)
+    elapsed_ms = round((perf_counter() - started) * 1000)
+    snapshot = replay(followed["request_id"])["decision"]["query_plan"]
+    print("Bailian", elapsed_ms, snapshot["rewrite"])
+    assert (followed["items"][0]["video_id"], followed["items"][0]["start_ms"]) == ("D", 4000)
+    assert snapshot["rewrite"]["status"] == "used"
+    assert snapshot["rewrite"]["provider"] == "dashscope"
+    assert snapshot["rewrite"]["model"] == "dashscope/qwen3.8-flash"
+    assert snapshot["original"] == WITH_LIMIT and snapshot["max_duration_ms"] == 180_000
+    assert snapshot["context"]["watch"]["event_id"] == watched["event_id"]
+
+    switched = search(client, "live-switch", SWITCH_TOPIC, entry)
+    switch_plan = replay(switched["request_id"])["decision"]["query_plan"]
+    assert switched["items"] == [] and switch_plan["rewrite"] is None
+
+    monkeypatch.setenv("SEARCH_REWRITE_TIMEOUT_SECONDS", "0.001")
+    timed_out = search(client, "live-timeout", WITH_LIMIT, entry)
+    timeout_plan = replay(timed_out["request_id"])["decision"]["query_plan"]
+    assert timed_out["items"][0]["start_ms"] == 4000
+    assert timeout_plan["rewrite"] == {
+        "status": "fallback", "reason": "model_timeout",
+        "provider": "dashscope", "model": "dashscope/qwen3.8-flash",
+    }
+    assert search(client, "live-followup", WITH_LIMIT, entry) == followed
+    assert replay(followed["request_id"])["decision"]["query_plan"] == snapshot
