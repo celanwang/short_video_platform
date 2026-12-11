@@ -1,6 +1,7 @@
 from dataclasses import dataclass, replace
 import re
 
+from .documented_facts import match_documented_facts
 from .index import passage
 from .lexical import terms
 from .lubrication import documented_application
@@ -69,6 +70,7 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
             continue
         price_evidence = None
         specifications = {}
+        documented = {}
         if plan.facts:
             # A newline is a source boundary. A product label from a title or
             # action field cannot attach itself to a bare amount in another.
@@ -76,6 +78,8 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
             # named catalogue description can independently substantiate a quote.
             sources = fields if segment else {"description": fields["description"]}
             trusted = "\n".join(sources.values())
+            if plan.documented_facts:
+                documented = match_documented_facts(plan.documented_facts, sources)
             if asks_price:
                 quote = match_price(price_subject, trusted)
                 if quote is None:
@@ -105,8 +109,9 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
             if logit is None or logit < MODEL_LOGIT_THRESHOLD:
                 continue
             verification = {"method": "pair_logit", "model": RERANKER.version, "logit": logit}
-        if not supports_facts(plan, evidence, price_evidence=price_evidence, specifications=specifications) or not (
-            overlap or semantic or verification or price_evidence or specifications
+        if not supports_facts(plan, evidence, price_evidence=price_evidence, specifications=specifications,
+                              documented_evidence=documented) or not (
+            overlap or semantic or verification or price_evidence or specifications or documented
         ):
             continue
         if plan.scope == "whole":
@@ -138,6 +143,7 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
             **({"verification": verification} if verification else {}),
             **({"price": price_evidence} if price_evidence else {}),
             **({"specifications": specifications} if specifications else {}),
+            **({"documented_facts": documented} if documented else {}),
             **({"context_term_overlap": sorted(watched_overlap)} if watched else {}),
         }, score))
     return sorted(matches, key=lambda match: (

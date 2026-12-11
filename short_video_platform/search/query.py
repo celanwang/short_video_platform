@@ -1,9 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from math import ceil, floor
 import re
 import unicodedata
 
+from .documented_facts import FACTS as DOCUMENTED_FACTS
+from .documented_facts import FactRequest, TRANSACTION_PRICE, match_documented_facts, requested_facts
 from .lubrication import requested_part
 from .price import PRICE_QUESTION, _name_key, match_price, price_subject_from_query
 from .specifications import (
@@ -66,6 +68,7 @@ class QueryPlan:
     specification_subject: str | None = None
     specification_reference: bool = False
     lubrication_subject: str | None = None
+    documented_facts: tuple[FactRequest, ...] = ()
 
     @classmethod
     def from_snapshot(cls, saved):
@@ -78,6 +81,7 @@ class QueryPlan:
             # The snapshot already contains the resolved specification subject.
             specification_subject=saved.get("specification_subject"),
             lubrication_subject=saved.get("lubrication_subject"),
+            documented_facts=tuple(FactRequest(**request) for request in saved.get("documented_facts", ())),
         )
 
     def snapshot(self):
@@ -88,6 +92,8 @@ class QueryPlan:
             "verification": self.verification or self.retrieval,
             "context": self.context, "rewrite": self.rewrite,
             **({"lubrication_subject": self.lubrication_subject} if self.lubrication_subject else {}),
+            **({"documented_facts": [asdict(request) for request in self.documented_facts]}
+               if self.documented_facts else {}),
             **({"price_subject": self.price_subject, "price_subject_source": self.price_subject_source}
                if "price" in self.facts else {}),
             **({"specification_subject": resolved_specification_subject(self)}
@@ -125,8 +131,11 @@ def prepare(query):
         content_type = next((kind for kind, pattern in CONTENT_TYPES.items()
                              if pattern.search(retrieval)), None)
         retrieval = _WHOLE.sub(" ", retrieval).strip()
-    facts = tuple(key for key, trigger in _FACTS.items() if trigger.search(normalized))
     fact_query = retrieval.removeprefix("的") if maxima else retrieval
+    documented_facts = requested_facts(fact_query)
+    generic_fact_text = TRANSACTION_PRICE.sub(" ", normalized)
+    facts = tuple(key for key, trigger in _FACTS.items() if trigger.search(generic_fact_text))
+    facts += tuple(request.attribute for request in documented_facts)
     has_specs = any(fact in SPECIFICATION_QUESTIONS for fact in facts)
     spec_subject, spec_reference = specification_subject_from_query(fact_query) if has_specs else (None, False)
     price_subject = None
@@ -139,7 +148,7 @@ def prepare(query):
         query, retrieval, min(maxima, default=None), facts, scope, content_type,
         price_subject=price_subject, price_subject_source="query" if price_subject else None,
         specification_subject=spec_subject, specification_reference=spec_reference,
-        lubrication_subject=lubrication_subject,
+        lubrication_subject=lubrication_subject, documented_facts=documented_facts,
     )
 
 
@@ -155,8 +164,14 @@ def resolved_specification_subject(plan):
     return specification_subject_from_evidence(evidence["transcript"], evidence["action"])
 
 
-def supports_facts(plan, evidence, *, price_evidence=None, specifications=None):
+def supports_facts(plan, evidence, *, price_evidence=None, specifications=None, documented_evidence=None):
     """Verify every requested fact against the caller's evidence source."""
+    documented = DOCUMENTED_FACTS.intersection(plan.facts)
+    if documented:
+        if documented_evidence is None:
+            documented_evidence = match_documented_facts(plan.documented_facts, {"text": evidence})
+        if not documented.issubset(documented_evidence):
+            return False
     required = tuple(fact for fact in plan.facts if fact in SPECIFICATION_QUESTIONS)
     subject = resolved_specification_subject(plan) if required else None
     if required:
