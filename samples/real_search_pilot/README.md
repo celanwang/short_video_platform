@@ -8,16 +8,17 @@
 
 ## 复跑
 
-在已部署仓库 Vespa 应用的环境中设置 `DATABASE_URL` 和 `VESPA_URL`，从仓库根目录执行以下命令。脚本检查产品代码与 `3da18b2` 的差异和八个文件的 SHA-256，在临时 PostgreSQL schema 和独立 Vespa 命名空间里建立索引，完成后回收。采用词法召回、动作证据校验，关闭额外重排。
+在已部署仓库 Vespa 应用的环境中设置 `DATABASE_URL` 和 `VESPA_URL`。基线模式要求产品代码和 `3da18b2` 一致。候选模式要求工作区干净，并显式传入正在运行的完整提交号。两种模式均检查 `181ec71` 冻结的题单与索引说明，以及八个媒体文件的 SHA-256。评测使用临时 PostgreSQL schema 和独立 Vespa 命名空间，采用词法召回和动作证据校验，关闭额外重排。
 
 ```sh
 uv run --locked python -m samples.real_search_pilot.run \
-  --media var/p0-real/media --output var/p0-real/results
+  --media var/p0-real/media --output "$(mktemp -d var/p0-real/candidate.XXXXXX)" \
+  --candidate-commit "$(git rev-parse HEAD)" --playback
 ```
 
-`observations.json` 含每题的候选范围、可播结果和起播点。`chain-trace.json` 记录“链条怎么上油”这次请求真实经过的召回与校验。搜后推荐和广告不参与本轮评分。
+基线复跑时去掉 `--candidate-commit`，并选用产品代码与基线一致的检出。输出目录须为空，原 `var/p0-real/results` 用于保留已完成的基线。`observations.json` 和 `metrics.json` 保存受测提交与配置，`chain-trace.json` 保存链条问句的候选及通过核验的证据。安装 Chromium 后可用 `--playback` 通过正常搜索界面核对实际请求、媒体 Range 和播放位置，候选模式额外检查两种同义问法。搜后推荐和广告不参与评分。
 
-## 当前结果
+## 基线结果
 
 “首条命中”要求自然首条的证据与标注区间交并比至少为 0.5，且起播点落在同一答案的允许范围内。无答案题按是否返回自然结果单独计数。
 

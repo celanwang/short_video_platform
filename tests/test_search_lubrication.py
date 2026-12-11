@@ -56,6 +56,7 @@ def search(client, query):
     ("自行车的链条要怎么上油？", "oiling", "链条", 2000),
     ("如何给车链补点润滑剂？", "oiling", "链条", 2000),
     ("传动链该怎样滴润滑油？", "oiling", "链条", 2000),
+    ("怎么给链条上润滑油？", "oiling", "链条", 2000),
     ("怎样润滑滑轨？", "guide-rail", "滑轨", 3000),
 ])
 def test_real_search_binds_lubricant_application_to_the_part(client, workshop, query, video, part, start):
@@ -71,6 +72,7 @@ def test_real_search_binds_lubricant_application_to_the_part(client, workshop, q
 @pytest.mark.parametrize(("query", "video", "start"), [
     ("链条怎么用刷子清洁？", "brush", 6000),
     ("加完润滑油，链条外侧多余的润滑油怎么擦掉？", "wipe", 7000),
+    ("链条上油后怎么擦掉余油？", "wipe", 7000),
 ])
 def test_adjacent_operations_are_searchable_when_requested(client, workshop, query, video, start):
     result, saved = search(client, query)
@@ -83,6 +85,8 @@ def test_adjacent_operations_are_searchable_when_requested(client, workshop, que
     "把白布贴在链条上擦掉润滑油。",
     "用刷子清洁链条。",
     "介绍如何给链条上油。",
+    "手里拿着用来给链条上油的瓶子。",
+    "瓶子用于给链条上油。",
     "滴润滑油在链条保护罩上。",
     "给链条上油？",
     "链条清洁后，给后拨上油。",

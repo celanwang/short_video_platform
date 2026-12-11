@@ -6,7 +6,7 @@ import unicodedata
 
 from .documented_facts import FACTS as DOCUMENTED_FACTS
 from .documented_facts import FactRequest, TRANSACTION_PRICE, match_documented_facts, requested_facts
-from .lubrication import requested_part
+from .lubrication import foreground_action, requested_part
 from .price import PRICE_QUESTION, _name_key, match_price, price_subject_from_query
 from .specifications import (
     SPECIFICATION_QUESTIONS, match_specifications, specification_subject_from_evidence,
@@ -141,9 +141,12 @@ def prepare(query):
     price_subject = None
     if "price" in facts:
         price_subject = spec_subject if has_specs else price_subject_from_query(fact_query)
-    lubrication_subject = requested_part(retrieval) if not facts and scope != "whole" else None
-    if lubrication_subject and lubrication_subject not in retrieval:
-        retrieval = f"{retrieval} {lubrication_subject}"
+    lubrication_subject = None
+    if not facts and scope != "whole":
+        retrieval = foreground_action(retrieval)
+        lubrication_subject = requested_part(retrieval)
+        if lubrication_subject and lubrication_subject not in retrieval:
+            retrieval = f"{retrieval} {lubrication_subject}"
     return QueryPlan(
         query, retrieval, min(maxima, default=None), facts, scope, content_type,
         price_subject=price_subject, price_subject_source="query" if price_subject else None,
