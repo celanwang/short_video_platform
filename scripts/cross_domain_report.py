@@ -10,6 +10,8 @@ from short_video_platform.search.evaluation import Answer
 MODES = ("original", "watch", "combined")
 LABELS = {
     "search_recall": "召回到有答案的视频",
+    "segment_recall": "有答案片段进入候选",
+    "segment_verified": "有答案片段通过证据核验",
     "search_first_video": "自然首条视频正确",
     "search_first_playable": "自然首条起播正确",
     "search_first_segment": "自然首条证据区间 IoU ≥ 0.5",
@@ -22,8 +24,24 @@ LABELS = {
     "ads_first": "广告在首位的页",
     "organic_first_preserved": "自然首条以自然身份留在首位",
     "ads_wrong_display": "展示未获样本标签允许的广告页",
+    "ads_expected_eligible": "正例页合格广告命中",
+    "ads_wrong_hold_page": "发生错误预占的有标注页",
     "ads_wrong_hold": "与样本标签冲突的预占笔数",
 }
+
+
+def overlaps_answer(video_id, interval, answers):
+    left, right = interval
+    if left < 0 or left >= right:
+        raise ValueError("invalid observed evidence interval")
+    for answer in answers:
+        if video_id != answer.video_id:
+            continue
+        a, b = answer.answer_ms
+        intersection = max(0, min(right, b) - max(left, a))
+        if 2 * intersection >= max(right, b) - min(left, a):
+            return True
+    return False
 
 
 def search_result(search, add):
@@ -40,6 +58,12 @@ def search_result(search, add):
     candidates = search.get("candidate_video_ids")
     if candidates is not None:
         add("search_recall", bool(target_ids.intersection(candidates)))
+    stage_hits = {}
+    for field, metric in (("candidate_segments", "segment_recall"), ("verified_segments", "segment_verified")):
+        if search.get(field) is not None:
+            stage_hits[metric] = any(overlaps_answer(item["video_id"], item["segment_ms"], answers)
+                                     for item in search[field])
+            add(metric, stage_hits[metric])
     matched = [a for a in answers if first and first["video_id"] == a.video_id]
     playable = any(a.start_ms[0] <= first["start_ms"] <= a.start_ms[1] for a in matched)
     add("search_first_video", bool(matched))
@@ -48,12 +72,7 @@ def search_result(search, add):
     interval = first.get("segment_ms") if first else None
     segment_match = None
     if not matched or interval is not None:
-        left, right = interval or (0, 0)
-        segment_match = any(
-            2 * max(0, min(right, a.answer_ms[1]) - max(left, a.answer_ms[0]))
-            >= max(right, a.answer_ms[1]) - min(left, a.answer_ms[0])
-            for a in matched
-        )
+        segment_match = bool(matched) and overlaps_answer(first["video_id"], interval, answers)
         add("search_first_segment", segment_match)
     if matched:
         if not playable:
@@ -61,6 +80,10 @@ def search_result(search, add):
         if segment_match is False:
             return "wrong_evidence_segment"
         return None
+    if stage_hits.get("segment_recall") is False:
+        return "answer_segment_not_recalled"
+    if stage_hits.get("segment_verified") is False:
+        return "answer_segment_not_verified"
     if candidates is not None and not target_ids.intersection(candidates):
         return "not_recalled"
     admitted = search.get("verified_video_ids")
@@ -104,11 +127,18 @@ def advertising_result(ads, add):
             and (items[0]["video_id"], items[0]["start_ms"]) == (natural["video_id"], natural["start_ms"])))
     allowed = ads.get("allowed_campaign_ids")
     failures = []
+    expected = ads.get("expected_eligible_campaign_ids")
+    if expected and ads.get("eligible_campaign_ids") is not None:
+        qualified = bool(set(expected).intersection(ads["eligible_campaign_ids"]))
+        add("ads_expected_eligible", qualified)
+        if not qualified:
+            failures.append("expected_ad_ineligible")
     if allowed is not None:
         invalid = any(campaign not in allowed for _, campaign in ranked)
         add("ads_wrong_display", invalid)
         if invalid:
             failures.append("unapproved_ad")
+        add("ads_wrong_hold_page", any(campaign not in allowed for campaign in ads["reserved_campaign_ids"]))
         for campaign in ads["reserved_campaign_ids"]:
             add("ads_wrong_hold", campaign not in allowed)
             if campaign not in allowed and "unapproved_reservation" not in failures:

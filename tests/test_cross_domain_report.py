@@ -95,3 +95,27 @@ def test_flags_different_pools_between_arms():
     for order in other["recommendation"]["orders"].values():
         order.append("X")
     assert not report(observation(), other)["groups"][0]["pairs"][0]["same_candidate_pool"]
+
+
+def test_segment_recall_uses_interval_even_for_matching_video():
+    row = observation()
+    row["search"].update(items=[], candidate_segments=[{"video_id": "C", "segment_ms": [12000, 14000]}])
+    group = report(row)["groups"][0]
+    assert group["metrics"]["search_recall"]["rate"] == 1
+    assert group["metrics"]["segment_recall"]["rate"] == 0
+    assert group["metrics"]["segment_verified"]["denominator"] == 0
+    assert group["failures"][0]["issues"][0] == "answer_segment_not_recalled"
+
+
+def test_expected_ad_eligibility_separate_from_winning_a_slot():
+    row = observation()
+    row["ads"].update(expected_eligible_campaign_ids=["k"], allowed_campaign_ids=["k"], items=[],
+                      eligible_campaign_ids=["k"], reserved_campaign_ids=[])
+    group = report(row)["groups"][0]
+    assert group["metrics"]["ads_expected_eligible"]["rate"] == 1
+    assert group["metrics"]["ads_absent"]["rate"] == 1
+    assert group["metrics"]["ads_wrong_hold_page"]["rate"] == 0
+    assert group["metrics"]["ads_wrong_hold"]["denominator"] == 0
+    assert not group["failures"]
+    row["ads"]["eligible_campaign_ids"] = []
+    assert report(row)["groups"][0]["failures"][0]["issues"] == ["expected_ad_ineligible"]
