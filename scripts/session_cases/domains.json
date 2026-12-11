@@ -1,0 +1,22 @@
+{
+  "coffee": {
+    "source_title": "咖啡工坊手冲练习记录",
+    "product": "云岭陶瓷滤杯",
+    "other_product": "云岭树脂滤杯",
+    "question": "滤纸怎么折边",
+    "procedure": "沿滤纸接缝折边",
+    "next_action": "撑开滤纸并贴合杯壁",
+    "switch_action": "清扫磨豆机粉槽",
+    "price_yuan": 89
+  },
+  "bike": {
+    "source_title": "骑行工坊传动养护记录",
+    "product": "松径湿性链条油",
+    "other_product": "松径干性链条油",
+    "question": "链条怎么上油",
+    "procedure": "对准链条滚子逐节滴油",
+    "next_action": "转动曲柄并擦去浮油",
+    "switch_action": "拆开气嘴检查内胎",
+    "price_yuan": 49
+  }
+}
