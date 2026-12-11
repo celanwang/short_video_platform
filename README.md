@@ -190,6 +190,35 @@ uv run --locked pytest -q -s tests/test_recommendation_deep_recall.py
 
 深页测试逐页确认曝光，并对照固定的前 16 条索引命中。实际推荐按合格且不同的视频计数，候选不足时才向后补召。各路共用 600 毫秒 Vespa 预算，每路最多查询四次。原词一路最多检查 128 条原始命中，排序候选池仍为 8 条。索引耗尽、预算用完或检索失败时，保留已取得的候选，再用可播放的基础候选补足。`decision.retrieval` 保存各路的窗口偏移、原始命中数、排除原因、查询耗时和停止原因。
 
+### 跨题材会话评测
+
+在上文的隔离 PostgreSQL 和已部署的 Vespa 环境运行。仓库应包含稳定提交 `3da18b2`。回放入口核对产品代码，按题材创建临时数据库 schema 和索引；合成短片、脚本事件、虚拟商品与预算只用于开发验证。
+
+```sh
+uv run --locked python -m scripts.session_eval --output var/cross-domain/sessions.json
+uv run --locked python -m scripts.cross_domain_report var/cross-domain/sessions.json > var/cross-domain/report.md
+uv run --locked python -m scripts.cross_domain_report var/cross-domain/sessions.json --format json > var/cross-domain/metrics.json
+```
+
+咖啡和自行车各有六对回放，分别改变重看、商品指代、主动问价、拒绝广告、转看其他教程、再次问价。报告按题材、素材来源和开发/留出分区单独统计。固定候选对照使用两臂实际候选的交集，同时报告各自在线自然队列。搜索、选中广告与预算预占来自真实接口；脚本会话中的偏好标签用于比较策略，不能推断真实用户点击率。
+
+单独比较原词、已观看片段和 Qwen 改写时，可运行以下入口。默认使用固定模型响应，选择百炼时读取本地凭据并记录实际调用。
+
+```sh
+uv run --locked python -m scripts.rewrite_sample_eval --output var/cross-domain/rewrite-fixture.json
+uv run --locked --env-file .env python -m scripts.rewrite_sample_eval --provider bailian --output var/cross-domain/rewrite-bailian.json
+```
+
+有独立标注后，可把已授权的真实视频和片段装入单独的素材目录和数据库，按上文设置 `PLAYER_DATA_DIR`、`DATABASE_URL` 和独立 `SEARCH_NAMESPACE`，执行普通 `search-index`。每个题材使用单独的题单，沿用仓库的查询 JSONL 格式，每行含 `id/group/split/query/answers`。每个答案提供 `video_id/answer_ms/start_ms`，单位为毫秒；已核实无答案填 `[]`。先冻结划分，再运行留出评测。
+
+```sh
+uv run --locked python -m scripts.search_sample_eval /path/to/coffee-queries.jsonl \
+  --domain coffee --source-kind real --split holdout --output var/cross-domain/coffee-holdout.json
+uv run --locked python -m scripts.cross_domain_report var/cross-domain/coffee-holdout.json
+```
+
+该命令使用实际自然搜索路径，核对标注区间、索引指纹与题单哈希。它不写入用户会话或广告流水，适合只具备查询与片段标注的阶段。报告中的 N/A 表示没有相应的评分样本。
+
 ## 接口与本地规则
 
 | 接口 | 请求 |
