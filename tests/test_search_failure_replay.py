@@ -30,10 +30,10 @@ def test_index_failure_freezes_the_plan_and_reuses_it_on_retry(client, monkeypat
             raise ModelUnavailable("model_timeout")
         return {"version": "test-local", "query": "地钉"}
 
-    def observe(conn, plan):
+    def observe(conn, plan, media_check):
         snapshot = plan.snapshot()
         submitted.append({**snapshot, "facts": list(snapshot["facts"])})
-        return search_catalog(conn, plan)
+        return search_catalog(conn, plan, media_check)
 
     monkeypatch.setattr(context, "model_request", rewrite)
     monkeypatch.setattr(lists, "search_catalog", observe)

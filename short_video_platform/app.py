@@ -13,10 +13,10 @@ from psycopg import Error
 
 from .ad_ledger import release_due
 from .ad_catalog import DEFAULT_PRODUCT_ID
-from .catalog import media_dir
 from .db import connect
 from .identity import session_id, sign
 from .lists import router as lists
+from .media import media_files
 from .player.events import router as events
 from .settings import EXPOSURE_POLICY
 
@@ -51,7 +51,7 @@ app = FastAPI(title="short_video_platform", description="Short video playback, s
               lifespan=lifespan)
 app.include_router(lists)
 app.include_router(events)
-app.mount("/media", StaticFiles(directory=media_dir(), check_dir=False), name="media")
+app.mount("/media", media_files(), name="media")
 app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 
 

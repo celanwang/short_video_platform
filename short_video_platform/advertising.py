@@ -13,8 +13,8 @@ from .ad_catalog import (
     DEFAULT_PRODUCT_ID, DEFAULT_PRODUCT_NAME, LANDING_PRICE_FRAGMENT, landing_path, names_by_product,
     product_name_key, quote_source, seed_catalog,
 )
-from .catalog import media_dir
 from .decisions import Candidate
+from .media import cached_media_check, media_available
 from .player.watch import merge
 from .search.content import Segment
 from .search.price import match_price, price_subject_from_evidence
@@ -274,7 +274,9 @@ def evidence_for(plan, query_plan, names, video, price_intent):
     return None, "unverified_topic"
 
 
-def recall_campaigns(conn, session, scene, source, query_plan, feedback):
+def recall_campaigns(conn, session, scene, source, query_plan, feedback, media_check=None):
+    if media_check is None:
+        media_check = cached_media_check()
     original = (query_plan or {}).get("original") or ""
     plan = prepare(unicodedata.normalize("NFKC", original))
     context = (query_plan or {}).get("context") or {}
@@ -339,7 +341,7 @@ def recall_campaigns(conn, session, scene, source, query_plan, feedback):
         reason = next((reason for reason in (
             "ad_refused" if refused else None,
             "campaign_removed" if account is None else None,
-            campaign_condition(campaign, scene, checked_at), media_condition(video),
+            campaign_condition(campaign, scene, checked_at), media_condition(video, media_check),
             "duration_limit" if plan.max_duration_ms is not None and video["duration_ms"] > plan.max_duration_ms else None,
             "current_video" if video_id == (source or {}).get("current_video_id") else None,
             "already_exposed" if video_id in seen else None,
@@ -392,12 +394,10 @@ def campaign_condition(campaign, scene, at):
     return None
 
 
-def media_condition(video):
+def media_condition(video, media_check):
     if not video["is_visible"]:
         return "hidden"
-    root = media_dir()
-    path = (root / video["media_key"]).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
+    if not media_check(video["media_key"]):
         return "media_unavailable"
     return None
 
@@ -438,7 +438,8 @@ def authorize_reservation(conn, session, scene, candidate, video):
                            (candidate.video_id,)).fetchone()
     if current["content_version"] != video["content_version"]:
         raise ad_ledger.ReservationRejected("material_changed")
-    reason = media_condition(current)
+    # Re-read the file under the reservation gate even if recall cached it.
+    reason = media_condition(current, media_available)
     if reason is not None:
         raise ad_ledger.ReservationRejected(reason)
 

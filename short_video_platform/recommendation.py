@@ -8,8 +8,8 @@ from time import monotonic
 
 from psycopg import sql
 
-from .catalog import media_dir
 from .decisions import Candidate
+from .media import cached_media_check
 from .player.feedback_time import READ_TIME, TIME_POLICY, available_at
 from .player.watch import merge, overlap, watch_intervals
 from .search.content import Segment
@@ -95,15 +95,8 @@ def watched_actions(events, videos):
     return actions, ignored
 
 
-def media_available(root, key):
-    media = (root / key).resolve()
-    return media.is_relative_to(root) and media.is_file()
-
-
-def eligible_catalog(videos, current_video, seen, pending):
+def eligible_catalog(videos, current_video, seen, pending, media_check):
     eligible, excluded = [], {}
-    root = media_dir()
-    playable = {}
     for video_id, video in videos.items():
         if video_id == current_video:
             excluded[video_id] = "current_video"
@@ -113,14 +106,10 @@ def eligible_catalog(videos, current_video, seen, pending):
             excluded[video_id] = "already_queued"
         elif not video["is_visible"]:
             excluded[video_id] = "hidden"
+        elif media_check(video["media_key"]):
+            eligible.append(video_id)
         else:
-            key = video["media_key"]
-            if key not in playable:
-                playable[key] = media_available(root, key)
-            if playable[key]:
-                eligible.append(video_id)
-            else:
-                excluded[video_id] = "media_unavailable"
+            excluded[video_id] = "media_unavailable"
     return eligible, excluded
 
 
@@ -402,7 +391,7 @@ def recommendation_price_subject(plan, context, actions):
     return (subject, watched) if subject else (None, None)
 
 
-def recommendation_specification_subject(plan, searched, context, actions, videos):
+def recommendation_specification_subject(plan, searched, context, actions, videos, media_check):
     # Older search snapshots can still verify an explicit question. A missing
     # decision about a reference cannot be filled in from later watches.
     if "specification_subject" not in searched:
@@ -423,7 +412,7 @@ def recommendation_specification_subject(plan, searched, context, actions, video
         for action in actions
     ):
         return None, None
-    if not media_available(media_dir(), videos[video_id]["media_key"]):
+    if not media_check(videos[video_id]["media_key"]):
         return None, None
     return subject, watched
 
@@ -497,7 +486,9 @@ def score_candidate(video, plan, original_terms, actions, weights, base_score=0.
     }
 
 
-def recommend(conn, session, source, current_video, videos, queued=()):
+def recommend(conn, session, source, current_video, videos, queued=(), media_check=None):
+    if media_check is None:
+        media_check = cached_media_check()
     feedback = confirmed_feedback(conn, session)
     events = list({event["event_id"]: event for event in feedback["events"]}.values())
     seen = {event["video_id"] for event in events if event["type"] == "impression"}
@@ -507,7 +498,7 @@ def recommend(conn, session, source, current_video, videos, queued=()):
     action_terms = [(action, set(terms(action["text"])),
                      1.0 if action_identity(action) == latest_action else HISTORY_MATCH_WEIGHT)
                     for action in actions]
-    base, excluded = eligible_catalog(videos, current_video, seen, pending)
+    base, excluded = eligible_catalog(videos, current_video, seen, pending, media_check)
 
     query_plan = (source["decision"].get("query_plan") or {}) if source else {}
     original = (query_plan.get("original") or source["query"] or "") if source else ""
@@ -519,7 +510,7 @@ def recommend(conn, session, source, current_video, videos, queued=()):
     asks_specification = any(fact in SPECIFICATION_QUESTIONS for fact in plan.facts)
     if asks_specification:
         specification_subject, specification_subject_watch = recommendation_specification_subject(
-            plan, query_plan, context, actions, videos,
+            plan, query_plan, context, actions, videos, media_check,
         )
         price_subject = (query_plan.get("price_subject") or specification_subject) if "price" in plan.facts else None
         price_subject_watch = specification_subject_watch if price_subject else None

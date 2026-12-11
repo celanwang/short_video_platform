@@ -1,12 +1,8 @@
 from contextlib import closing
 import os
-import stat
-from urllib.parse import unquote
 
-from starlette.staticfiles import StaticFiles
-
-from ..catalog import media_dir
 from ..decisions import Candidate
+from ..media import cached_media_check
 from .content import Segment
 from .ranking import best_per_video, match_candidates, rank_matches
 from .recall import LEXICAL_CANDIDATE_LIMIT, LEXICAL_DEADLINE_SECONDS, WINDOW_SIZE, online_windows
@@ -30,25 +26,7 @@ def valid_match(video, match, max_duration_ms):
     )
 
 
-def media_available(files, key):
-    # The key is appended to /media/ as-is. A URL delimiter or escape must
-    # not change which file the client will actually fetch.
-    if unquote(key) != key or any(character in key for character in "?#\\\t\r\n"):
-        return False
-    relative = os.path.normpath(key)
-    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
-        return False
-    try:
-        path, info = files.lookup_path(relative)
-        if info is None or not stat.S_ISREG(info.st_mode) or info.st_size == 0:
-            return False
-        with open(path, "rb") as stream:
-            return bool(stream.read(1))
-    except (OSError, ValueError):
-        return False
-
-
-def playable_matches(conn, plan, recalled, files, media_status):
+def playable_matches(conn, plan, recalled, media_check, media_status):
     matches = match_candidates(plan, recalled.hits, recalled.actual)
     ids = list(dict.fromkeys(match.hit["video_id"] for match in matches))
     videos = {
@@ -63,14 +41,15 @@ def playable_matches(conn, plan, recalled, files, media_status):
         if not valid_match(video, match, plan.max_duration_ms):
             continue
         if video_id not in media_status:
-            media_status[video_id] = media_available(files, video["media_key"])
+            media_status[video_id] = media_check(video["media_key"])
         if media_status[video_id]:
             playable.append(match)
     return videos, playable
 
 
-def search_catalog(conn, plan):
-    files = StaticFiles(directory=media_dir(), check_dir=False)
+def search_catalog(conn, plan, media_check=None):
+    if media_check is None:
+        media_check = cached_media_check()
     media_status, candidates, window_sizes = {}, {}, []
     stop = "deadline_exhausted"
     with closing(online_windows(conn, plan)) as windows:
@@ -78,7 +57,7 @@ def search_catalog(conn, plan):
             recalled = window.recall
             candidates.update((hit["search_id"], hit["channels"]) for hit in recalled.hits)
             window_sizes.append(len(recalled.hits))
-            videos, playable = playable_matches(conn, plan, recalled, files, media_status)
+            videos, playable = playable_matches(conn, plan, recalled, media_check, media_status)
             if window.stop == "fixed_window":
                 stop = window.stop
                 break

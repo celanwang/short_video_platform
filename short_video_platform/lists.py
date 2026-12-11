@@ -14,6 +14,7 @@ from .advertising import authorize_reservation, recall_campaigns
 from .db import connect
 from .decisions import advertisement
 from .identity import session_id
+from .media import cached_media_check
 from .mixing import compare_pages, mixing_inputs, selected_candidates
 from .recommendation import recommend
 from .search.context import extend_plan
@@ -143,7 +144,7 @@ def queued_through(page, position):
     return list(dict.fromkeys([*prior, *(item["video_id"] for item in page["items"][:position])]))
 
 
-def decide_search(conn, session, key, request_id, query, source_entry):
+def decide_search(conn, session, key, request_id, query, source_entry, media_check):
     failed = conn.execute("""
         SELECT query, source_entry_id, decision -> 'query_plan' AS query_plan
         FROM search_failures
@@ -159,7 +160,7 @@ def decide_search(conn, session, key, request_id, query, source_entry):
         plan = extend_plan(conn, prepare(query), source)
     query_plan = plan.snapshot()
     try:
-        videos, choices, decision = search_catalog(conn, plan)
+        videos, choices, decision = search_catalog(conn, plan, media_check)
     except IndexUnavailable as exc:
         conn.execute("""
             INSERT INTO search_failures (id, session_id, idempotency_key, query, source_entry_id, decision)
@@ -175,7 +176,7 @@ def decide_search(conn, session, key, request_id, query, source_entry):
     return videos, choices, decision, query_plan
 
 
-def decide_feed(conn, session, source_request, previous_feed):
+def decide_feed(conn, session, source_request, previous_feed, media_check):
     videos = {row["id"]: row for row in conn.execute("SELECT * FROM videos ORDER BY id")}
     source = None
     current_video = None
@@ -187,13 +188,28 @@ def decide_feed(conn, session, source_request, previous_feed):
         current_video, queued = feed_origin(conn, session, source)
     if previous_feed:
         queued = queued_through(previous_feed, len(previous_feed["items"]))
-    choices, decision = recommend(conn, session, source, current_video, videos, queued)
+    choices, decision = recommend(conn, session, source, current_video, videos, queued, media_check)
     decision["pagination"] = {
         "previous_feed_request_id": previous_feed["id"] if previous_feed else None,
         "prior_video_ids": queued,
     }
     query_plan = (source["decision"].get("query_plan") or prepare(source["query"]).snapshot()) if source else None
     return videos, choices, decision, query_plan
+
+
+def drop_unavailable_natural(choices, videos, decision, media_key):
+    removed = [choice.video_id for choice in choices if videos[choice.video_id]["media_key"] == media_key]
+    if not removed:
+        return choices
+    remaining = [choice for choice in choices if choice.video_id not in removed]
+    if "unplayable_video_ids" in decision:
+        decision["unplayable_video_ids"].extend(removed)
+        if not remaining:
+            decision["status"] = "no_playable_candidates"
+    else:
+        for video_id in removed:
+            decision["candidates"][video_id]["filter"] = "media_unavailable"
+    return remaining
 
 
 def get_list(session, scene, key, *, query=None, source_entry=None, source_request=None, previous_feed_id=None):
@@ -231,30 +247,33 @@ def get_list(session, scene, key, *, query=None, source_entry=None, source_reque
             source_request = previous_feed["source_request_id"]
 
         request_id = uuid4().hex
+        media_check = cached_media_check()
         if scene == "search":
             videos, choices, decision, query_plan = decide_search(
-                conn, session, key, request_id, query, source_entry,
+                conn, session, key, request_id, query, source_entry, media_check,
             )
         else:
-            videos, choices, decision, query_plan = decide_feed(conn, session, source_request, previous_feed)
+            videos, choices, decision, query_plan = decide_feed(
+                conn, session, source_request, previous_feed, media_check,
+            )
         paid_videos, paid, recall = recall_campaigns(
             conn, session, scene, decision.get("source") or (
                 {"source_entry_id": source_entry} if source_entry else None
-            ), query_plan, decision.get("feedback"),
+            ), query_plan, decision.get("feedback"), media_check,
         )
-        decision["natural_order"] = [choice.video_id for choice in choices]
         decision["advertising"] = recall
-        inputs = mixing_inputs(scene, choices, paid, decision)
-        natural_snapshot = [
-            {key: value for key, value in make_item(session, request_id, position,
-                                                    videos[choice.video_id], choice).items()
-             if key != "entry_id"}
-            for position, choice in enumerate(choices[:inputs["page_size"]], 1)
-        ]
         decision["exposure_version"] = EXPOSURE_POLICY["version"]
         snapshot_args = (query, source_entry, source_request, previous_feed_id)
         blocked = {}
         while True:
+            decision["natural_order"] = [choice.video_id for choice in choices]
+            inputs = mixing_inputs(scene, choices, paid, decision)
+            natural_snapshot = [
+                {key: value for key, value in make_item(session, request_id, position,
+                                                        videos[choice.video_id], choice).items()
+                 if key != "entry_id"}
+                for position, choice in enumerate(choices[:inputs["page_size"]], 1)
+            ]
             mix = compare_pages(inputs, blocked)
             decision["mixing"] = {**mix, "natural_snapshot": natural_snapshot,
                                   "reservation_failures": blocked.copy()}
@@ -285,7 +304,15 @@ def get_list(session, scene, key, *, query=None, source_entry=None, source_reque
                     store_reservation(conn, request_id, position, reservation)
                 break
             except ReservationRejected as exc:
-                blocked[campaign_id] = str(exc)
+                reason = str(exc)
+                blocked[campaign_id] = reason
+                if reason == "media_unavailable":
+                    # The fresh check also invalidates any organic placement using that file.
+                    media_key = paid_videos[choice.video_id]["media_key"]
+                    choices = drop_unavailable_natural(choices, videos, decision, media_key)
+                    for option in paid:
+                        if paid_videos[option.video_id]["media_key"] == media_key:
+                            blocked[option.campaign["campaign_id"]] = reason
             except (LockNotAvailable, QueryCanceled, DeadlockDetected, IntegrityError) as exc:
                 logger.warning("Reservation failed for request %s: %s", request_id, type(exc).__name__)
                 blocked[campaign_id] = "reservation_unavailable"
