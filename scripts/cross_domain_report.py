@@ -191,7 +191,7 @@ def assess(group):
         pools = [arm["pool"] for arm in branches.values()]
         comparable = len(branches) == 2 and bool(pools[0]) and pools[0] == pools[1]
         pairs.append({"pair_id": pair_id, "same_candidate_pool": comparable, "arms": branches})
-    return {"cases": len(group), "metrics": {
+    return {"cases": len(group), "distinct_queries": len({row["search"]["query"] for row in group}), "metrics": {
         key: {"numerator": hits, "denominator": n, "rate": hits / n if n else None}
         for key, (hits, n) in counts.items()
     }, "pairs": pairs, "failures": failures}
@@ -220,7 +220,8 @@ def markdown(report):
     lines = ["# 跨题材会话评测", "", f"策略基线 `{report['baseline']}`。每个分组分别统计，N/A 表示无可评分样本。"]
     for group in report["groups"]:
         lines += ["", f"## {group['domain']} · {group['source_kind']} · {group['split']}", "",
-                  f"共 {group['cases']} 条观测。", "", "| 指标 | 命中数 / 样本数 |",
+                  f"共 {group['cases']} 条观测，原始问法去重后为 {group['distinct_queries']} 种。"
+                  "相同问法在不同会话分支按请求分别计分。", "", "| 指标 | 命中数 / 样本数 |",
                   "|---|---:|"]
         for key, metric in group["metrics"].items():
             value = (f"{metric['numerator']}/{metric['denominator']}"

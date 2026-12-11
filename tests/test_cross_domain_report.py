@@ -35,6 +35,7 @@ def test_report_counts_failures_and_real_request_denominators():
     treatment["ads"].update(items=[{"video_id": "T", "start_ms": 0}], reserved_campaign_ids=[])
     result = report(control, treatment)
     [group] = result["groups"]
+    assert group["cases"] == 2 and group["distinct_queries"] == 1
     metric = group["metrics"]
     assert metric["search_first_playable"] == {"numerator": 1, "denominator": 1, "rate": 1}
     assert metric["search_first_segment"]["numerator"] == 1
