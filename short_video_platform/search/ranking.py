@@ -3,6 +3,7 @@ import re
 
 from .index import passage
 from .lexical import terms
+from .lubrication import documented_application
 from .models import ModelUnavailable, RERANKER, rerank
 from .outcomes import documented_outcome, requested_outcome
 from .price import match_price
@@ -44,7 +45,8 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
     watched = (plan.context or {}).get("evidence")
     watched_terms = set(terms(f"{watched['transcript']} {watched['action']}")) - _STOP if watched else set()
     goal = requested_outcome(plan.original) if verifier != "legacy" and not plan.facts else ""
-    needs_action = not plan.facts and (plan.scope == "action" or bool(goal and plan.scope != "whole"))
+    lubrication = plan.lubrication_subject if verifier == "action" else None
+    needs_action = not plan.facts and (plan.scope == "action" or lubrication or bool(goal and plan.scope != "whole"))
     logit_by_id = {}
     if verifier == "model" and needs_action:
         segments = [hit for hit in hits if "segment_id" in hit]
@@ -92,7 +94,11 @@ def match_candidates(plan, hits, strategy, *, verifier="action"):
         similarity = channels.get("vector", {}).get("score", 0)
         semantic = similarity >= 0.73
         verification = None
-        if segment and needs_action and verifier == "action" and goal:
+        if lubrication:
+            verification = documented_application(lubrication, fields) if segment else None
+            if not verification:
+                continue
+        elif segment and needs_action and verifier == "action" and goal:
             verification = documented_outcome(goal, fields["action"])
         if needs_action and verifier == "model":
             logit = logit_by_id.get(hit["search_id"])

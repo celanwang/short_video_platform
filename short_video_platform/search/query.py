@@ -4,6 +4,7 @@ from math import ceil, floor
 import re
 import unicodedata
 
+from .lubrication import requested_part
 from .price import PRICE_QUESTION, _name_key, match_price, price_subject_from_query
 from .specifications import (
     SPECIFICATION_QUESTIONS, match_specifications, specification_subject_from_evidence,
@@ -64,6 +65,7 @@ class QueryPlan:
     price_subject_source: str | None = None
     specification_subject: str | None = None
     specification_reference: bool = False
+    lubrication_subject: str | None = None
 
     @classmethod
     def from_snapshot(cls, saved):
@@ -75,6 +77,7 @@ class QueryPlan:
             price_subject=saved.get("price_subject"), price_subject_source=saved.get("price_subject_source"),
             # The snapshot already contains the resolved specification subject.
             specification_subject=saved.get("specification_subject"),
+            lubrication_subject=saved.get("lubrication_subject"),
         )
 
     def snapshot(self):
@@ -84,6 +87,7 @@ class QueryPlan:
             "scope": self.scope, "content_type": self.content_type,
             "verification": self.verification or self.retrieval,
             "context": self.context, "rewrite": self.rewrite,
+            **({"lubrication_subject": self.lubrication_subject} if self.lubrication_subject else {}),
             **({"price_subject": self.price_subject, "price_subject_source": self.price_subject_source}
                if "price" in self.facts else {}),
             **({"specification_subject": resolved_specification_subject(self)}
@@ -128,10 +132,14 @@ def prepare(query):
     price_subject = None
     if "price" in facts:
         price_subject = spec_subject if has_specs else price_subject_from_query(fact_query)
+    lubrication_subject = requested_part(retrieval) if not facts and scope != "whole" else None
+    if lubrication_subject and lubrication_subject not in retrieval:
+        retrieval = f"{retrieval} {lubrication_subject}"
     return QueryPlan(
         query, retrieval, min(maxima, default=None), facts, scope, content_type,
         price_subject=price_subject, price_subject_source="query" if price_subject else None,
         specification_subject=spec_subject, specification_reference=spec_reference,
+        lubrication_subject=lubrication_subject,
     )
 
 
