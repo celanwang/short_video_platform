@@ -11,10 +11,11 @@ MODES = ("original", "watch", "combined")
 LABELS = {
     "search_recall": "召回到有答案的视频",
     "segment_recall": "有答案片段进入候选",
-    "segment_verified": "有答案片段通过证据核验",
+    "segment_retained": "有答案片段保留在可播自然结果",
     "search_first_video": "自然首条视频正确",
     "search_first_playable": "自然首条起播正确",
     "search_first_segment": "自然首条证据区间 IoU ≥ 0.5",
+    "search_grounded_start": "自然首条起播与证据均命中同一标注片段",
     "search_false_return": "标注无答案却返回自然结果",
     **{f"{mode}_hit_{k}": f"{label} Hit@{k}"
        for mode, label in zip(MODES, ("原词", "观看", "联合")) for k in (1, 3)},
@@ -61,37 +62,40 @@ def search_result(search, add):
     if candidates is not None:
         add("search_recall", bool(target_ids.intersection(candidates)))
     stage_hits = {}
-    for field, metric in (("candidate_segments", "segment_recall"), ("verified_segments", "segment_verified")):
-        if search.get(field) is not None:
-            stage_hits[metric] = any(overlaps_answer(item["video_id"], item["segment_ms"], answers)
-                                     for item in search[field])
+    retained = search.get("retained_segments", search.get("verified_segments"))
+    for rows, metric in ((search.get("candidate_segments"), "segment_recall"), (retained, "segment_retained")):
+        if rows is not None:
+            stage_hits[metric] = any(overlaps_answer(item["video_id"], item["segment_ms"], answers) for item in rows)
             add(metric, stage_hits[metric])
     matched = [a for a in answers if first and first["video_id"] == a.video_id]
-    playable = any(a.start_ms[0] <= first["start_ms"] <= a.start_ms[1] for a in matched)
+    start_matches = [a for a in matched if a.start_ms[0] <= first["start_ms"] <= a.start_ms[1]]
+    playable = bool(start_matches)
     add("search_first_video", bool(matched))
     add("search_first_playable", playable)
     # Unknown evidence range remains unscored; a wrong or empty top result is a miss.
     interval = first.get("segment_ms") if first else None
-    segment_match = None
+    grounded = None
     if not matched or interval is not None:
         segment_match = bool(matched) and overlaps_answer(first["video_id"], interval, answers)
         add("search_first_segment", segment_match)
+        grounded = playable and overlaps_answer(first["video_id"], interval, start_matches)
+        add("search_grounded_start", grounded)
     if matched:
         if not playable:
             return "wrong_start"
-        if segment_match is False:
-            return "wrong_evidence_segment"
+        if grounded is False:
+            return "wrong_evidence_for_playback_start"
         return None
     if stage_hits.get("segment_recall") is False:
         return "answer_segment_not_recalled"
-    if stage_hits.get("segment_verified") is False:
-        return "answer_segment_not_verified"
+    if stage_hits.get("segment_retained") is False:
+        return "answer_segment_not_retained"
     if candidates is not None and not target_ids.intersection(candidates):
         return "not_recalled"
-    admitted = search.get("verified_video_ids")
+    admitted = search.get("retained_video_ids", search.get("verified_video_ids"))
     if admitted is None:
         return "missing_or_displaced_answer"
-    return "not_verified" if not target_ids.intersection(admitted) else "not_ranked_first"
+    return "not_retained_after_recall" if not target_ids.intersection(admitted) else "not_ranked_first"
 
 
 def recommendation_result(rec, add):

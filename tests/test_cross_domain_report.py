@@ -65,12 +65,12 @@ def test_real_search_holdout_is_separate_and_unanswerable_is_scored():
 
 @pytest.mark.parametrize(("items", "candidates", "verified", "issue"), [
     ([], ["D"], [], "not_recalled"),
-    ([], ["A"], [], "not_verified"),
+    ([], ["A"], [], "not_retained_after_recall"),
     ([], ["A"], None, "missing_or_displaced_answer"),
     ([{"video_id": "D", "start_ms": 0}], ["A"], ["A"], "not_ranked_first"),
     ([{"video_id": "C", "start_ms": 8000}], ["C"], ["C"], "wrong_start"),
     ([{"video_id": "C", "start_ms": 1000, "segment_ms": [8000, 9000]}],
-     ["C"], ["C"], "wrong_evidence_segment"),
+     ["C"], ["C"], "wrong_evidence_for_playback_start"),
 ])
 def test_search_failure_stage(items, candidates, verified, issue):
     row = observation()
@@ -103,7 +103,7 @@ def test_segment_recall_uses_interval_even_for_matching_video():
     group = report(row)["groups"][0]
     assert group["metrics"]["search_recall"]["rate"] == 1
     assert group["metrics"]["segment_recall"]["rate"] == 0
-    assert group["metrics"]["segment_verified"]["denominator"] == 0
+    assert group["metrics"]["segment_retained"]["denominator"] == 0
     assert group["failures"][0]["issues"][0] == "answer_segment_not_recalled"
 
 
@@ -132,3 +132,17 @@ def test_online_ranking_can_differ_from_fixed_pool_comparison():
     arm = group["pairs"][0]["arms"]["control"]
     assert arm["actual_pool_size"] == 3 and len(arm["pool"]) == 2
     assert arm["online_natural_first"] == "Z" and arm["top"]["combined"] == "T"
+
+
+def test_start_and_evidence_must_match_the_same_annotated_answer():
+    row = observation()
+    row["search"].update(
+        answers=[{"video_id": "C", "start_ms": [0, 100], "answer_ms": [0, 2000]},
+                 {"video_id": "C", "start_ms": [5000, 5200], "answer_ms": [5000, 8000]}],
+        items=[{"video_id": "C", "start_ms": 10, "segment_ms": [5000, 8000]}],
+    )
+    group = report(row)["groups"][0]
+    assert group["metrics"]["search_first_playable"]["rate"] == 1
+    assert group["metrics"]["search_first_segment"]["rate"] == 1
+    assert group["metrics"]["search_grounded_start"]["rate"] == 0
+    assert "wrong_evidence_for_playback_start" in group["failures"][0]["issues"]
