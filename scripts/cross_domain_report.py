@@ -18,6 +18,8 @@ LABELS = {
     "search_false_return": "标注无答案却返回自然结果",
     **{f"{mode}_hit_{k}": f"{label} Hit@{k}"
        for mode, label in zip(MODES, ("原词", "观看", "联合")) for k in (1, 3)},
+    "online_hit_1": "实际自然队列 Hit@1",
+    "online_hit_3": "实际自然队列 Hit@3",
     "ads_recalled": "至少召回一个广告的页",
     "ads_eligible": "至少一个广告有投放资格的页",
     "ads_absent": "全自然页",
@@ -106,8 +108,11 @@ def recommendation_result(rec, add):
     for mode in MODES:
         for k in (1, 3):
             add(f"{mode}_hit_{k}", bool(targets.intersection(orders[mode][:k])))
+    if rec.get("natural_order") is not None:
+        for k in (1, 3):
+            add(f"online_hit_{k}", bool(targets.intersection(rec["natural_order"][:k])))
     if not targets.intersection(pool):
-        return "no_acceptable_candidate"
+        return "no_acceptable_candidate_in_fixed_pool"
     if not targets.intersection(orders["combined"][:1]):
         return "combined_top_miss"
     return None
@@ -169,13 +174,18 @@ def assess(group):
         branch = row["branch"]
         if branch in branches:
             raise ValueError(f"duplicate arm in pair {row['pair_id']}: {branch}")
+        scored_ids = {item["video_id"] for item in rec["candidates"]} if "candidates" in rec else None
+        if scored_ids is not None and not set(rec["orders"]["combined"]) <= scored_ids:
+            raise ValueError("fixed candidates must belong to the actual scored pool")
         branches[branch] = {"id": row["id"], "pool": sorted(rec["orders"]["combined"]),
+                            "actual_pool_size": len(scored_ids) if scored_ids is not None else None,
+                            "online_natural_first": next(iter(rec.get("natural_order") or []), None),
                             "top": {mode: next(iter(rec["orders"][mode]), None) for mode in MODES},
                             "ad_positions": positions}
     pairs = []
     for pair_id, branches in arms.items():
         pools = [arm["pool"] for arm in branches.values()]
-        comparable = len(branches) == 2 and pools[0] == pools[1]
+        comparable = len(branches) == 2 and bool(pools[0]) and pools[0] == pools[1]
         pairs.append({"pair_id": pair_id, "same_candidate_pool": comparable, "arms": branches})
     return {"cases": len(group), "metrics": {
         key: {"numerator": hits, "denominator": n, "rate": hits / n if n else None}
@@ -213,14 +223,16 @@ def markdown(report):
                      if metric["denominator"] else "N/A (0/0)")
             lines.append(f"| {LABELS[key]} | {value} |")
         if group["pairs"]:
-            lines += ["", "| 会话对 | 分支 | 固定候选跨臂一致 | 联合排序首条 | 广告位 |",
-                      "|---|---|---|---|---|"]
+            lines += ["", "| 会话对 | 分支 | 两臂固定池一致 | 固定池 / 原池数量 | 固定池联合首条 | 实际自然首条 | 广告位 |",
+                      "|---|---|---|---|---:|---|---|"]
         for pair in group["pairs"]:
             for branch, arm in pair["arms"].items():
                 ranks = ("N/A" if arm["ad_positions"] is None else
                          ", ".join(map(str, arm["ad_positions"])) or "无")
+                original_size = arm["actual_pool_size"] if arm["actual_pool_size"] is not None else "N/A"
                 lines.append(f"| {pair['pair_id']} | {branch} | {'是' if pair['same_candidate_pool'] else '否'}"
-                             f" | {arm['top']['combined'] or '空'} | {ranks} |")
+                             f" | {len(arm['pool'])}/{original_size} | {arm['top']['combined'] or '空'}"
+                             f" | {arm['online_natural_first'] or '—'} | {ranks} |")
         if group["failures"]:
             lines += ["", "失败样本", ""]
             lines += [f"- {item['id']} · {', '.join(item['issues'])}" for item in group["failures"]]

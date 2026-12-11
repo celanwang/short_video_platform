@@ -119,3 +119,16 @@ def test_expected_ad_eligibility_separate_from_winning_a_slot():
     assert not group["failures"]
     row["ads"]["eligible_campaign_ids"] = []
     assert report(row)["groups"][0]["failures"][0]["issues"] == ["expected_ad_ineligible"]
+
+
+def test_online_ranking_can_differ_from_fixed_pool_comparison():
+    row = observation()
+    row["recommendation"].update(candidates=[{"video_id": v} for v in ("L", "T", "Z")],
+                                 natural_order=["Z", "T", "L"])
+    group = report(row)["groups"][0]
+    assert group["metrics"]["online_hit_1"]["rate"] == 0
+    assert group["metrics"]["combined_hit_1"]["rate"] == 1
+    assert group["metrics"]["online_hit_3"]["rate"] == 1
+    arm = group["pairs"][0]["arms"]["control"]
+    assert arm["actual_pool_size"] == 3 and len(arm["pool"]) == 2
+    assert arm["online_natural_first"] == "Z" and arm["top"]["combined"] == "T"
