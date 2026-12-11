@@ -1,0 +1,6 @@
+{"id": "bike-01", "group": "bike-01", "split": "development", "query": "链条怎么上油", "answers": [{"video_id": "bike-chain", "answer_ms": [113800, 119600], "start_ms": [112900, 114500]}, {"video_id": "bike-chain", "answer_ms": [864000, 880500], "start_ms": [862800, 865500]}]}
+{"id": "bike-02", "group": "bike-02", "split": "development", "query": "加完润滑油，链条外侧多余的油怎么擦掉？", "answers": [{"video_id": "bike-chain", "answer_ms": [122900, 125900], "start_ms": [122200, 123600]}, {"video_id": "bike-chain", "answer_ms": [893000, 905000], "start_ms": [891000, 894600]}]}
+{"id": "bike-03", "group": "bike-03", "split": "development", "query": "怎么用工具拆出美式气嘴的阀芯？", "answers": [{"video_id": "bike-valve", "answer_ms": [24300, 44800], "start_ms": [22700, 26000]}]}
+{"id": "bike-04", "group": "bike-04", "split": "development", "query": "用扎带检查轮圈有没有左右摆动，要看哪里？", "answers": [{"video_id": "bike-wheel", "answer_ms": [5000, 24600], "start_ms": [3500, 6500]}, {"video_id": "bike-wheel", "answer_ms": [30000, 39900], "start_ms": [28400, 31200]}, {"video_id": "bike-wheel", "answer_ms": [72000, 97700], "start_ms": [70000, 74200]}]}
+{"id": "bike-05", "group": "bike-05", "split": "development", "query": "片中便携电动打气筒的实际成交价是多少？", "answers": []}
+{"id": "bike-06", "group": "bike-06", "split": "development", "query": "演示用的链条润滑油在四十摄氏度时运动黏度是多少？", "answers": []}

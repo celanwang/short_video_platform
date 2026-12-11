@@ -1,0 +1,395 @@
+[
+  {
+    "video_id": "coffee-chemex",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Schritt_f%C3%BCr_Schritt_-_Kaffeezubereitung_mit_der_Chemex.ogv",
+    "source_media": "https://upload.wikimedia.org/wikipedia/commons/c/c4/Schritt_f%C3%BCr_Schritt_-_Kaffeezubereitung_mit_der_Chemex.ogv?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+    "creator": "Max Duchardt , Katrin Engel",
+    "source_description": "Video: How to brew Chemex coffee",
+    "license": "CC BY 3.0",
+    "license_url": "https://creativecommons.org/licenses/by/3.0",
+    "processing": "H.264 MP4, full length; video-only",
+    "credit": "",
+    "source_group": "coffee-chemex",
+    "title": "Chemex 手冲演示",
+    "file": "coffee-chemex.mp4",
+    "sha256": "831352d3e9ebb4f61c489147a60c68ee955576bdb878e26088c5afbd2bbd9bfc",
+    "duration_ms": 34960,
+    "segments": [
+      {
+        "id": "paper",
+        "start_ms": 2200,
+        "end_ms": 4800,
+        "action": "撑开纸滤器放入玻璃壶口，用手整理边缘。"
+      },
+      {
+        "id": "rinse",
+        "start_ms": 6900,
+        "end_ms": 9560,
+        "action": "细嘴壶向空滤纸内注热水，将纸壁浸湿。"
+      },
+      {
+        "id": "weigh",
+        "start_ms": 10450,
+        "end_ms": 12750,
+        "action": "在电子秤上用透明杯称量咖啡豆。"
+      },
+      {
+        "id": "grind",
+        "start_ms": 12800,
+        "end_ms": 13900,
+        "action": "手转磨豆器把手。"
+      },
+      {
+        "id": "drain",
+        "start_ms": 14000,
+        "end_ms": 15500,
+        "action": "倒掉壶底存水。"
+      },
+      {
+        "id": "grounds",
+        "start_ms": 15700,
+        "end_ms": 17700,
+        "action": "将研磨过的咖啡粉倒入纸滤器中央。"
+      },
+      {
+        "id": "wet",
+        "start_ms": 18400,
+        "end_ms": 22500,
+        "action": "手持细口壶淋湿粉床中心，可见颜色加深。"
+      },
+      {
+        "id": "pour",
+        "start_ms": 25600,
+        "end_ms": 28600,
+        "action": "细水流绕过咖啡粉床，泡沫向边缘铺开。"
+      },
+      {
+        "id": "remove",
+        "start_ms": 31600,
+        "end_ms": 33500,
+        "action": "提出滤纸和咖啡渣。"
+      }
+    ],
+    "original_sha256": "72bf36462033904614db3edb7c5a5bf3bd47a2d06a26c1aa4076cf8cc674d292"
+  },
+  {
+    "video_id": "coffee-pour",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Pour_Over.ogv",
+    "source_media": "https://upload.wikimedia.org/wikipedia/commons/6/63/Pour_Over.ogv?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+    "creator": "Lev Lazinskiy",
+    "source_description": "A short film about making coffee using the pour over method. \nMusic used in the film: \"Just Watching\" by Podington Bear via https://www.soundofpicture.com",
+    "license": "CC BY-SA 4.0",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+    "processing": "H.264 MP4, full length; video-only",
+    "credit": "Original soundtrack: Just Watching by Podington Bear. Local playback has no audio.",
+    "source_group": "coffee-pour",
+    "title": "炉边的手冲咖啡",
+    "file": "coffee-pour.mp4",
+    "sha256": "1795bb9ce4c2bf1c38ccf0a5aa2b427ad710470fef5ee046f5d6ea19a7f6a076",
+    "duration_ms": 58390,
+    "segments": [
+      {
+        "id": "heat",
+        "start_ms": 800,
+        "end_ms": 9600,
+        "action": "炉盘上放着带盖金属水壶。"
+      },
+      {
+        "id": "grounds",
+        "start_ms": 17700,
+        "end_ms": 22400,
+        "action": "咖啡粉从上方落入铺有白滤纸的滤杯中。"
+      },
+      {
+        "id": "lid",
+        "start_ms": 26800,
+        "end_ms": 31400,
+        "action": "拿起金属水壶的盖子，查看壶口。"
+      },
+      {
+        "id": "brew",
+        "start_ms": 35000,
+        "end_ms": 40400,
+        "action": "水流落入咖啡粉，粉层鼓起并出现气泡。"
+      },
+      {
+        "id": "drip",
+        "start_ms": 41200,
+        "end_ms": 45400,
+        "action": "下方透明杯内逐渐积起深色咖啡液。"
+      },
+      {
+        "id": "foam",
+        "start_ms": 46000,
+        "end_ms": 49600,
+        "action": "近摄被水湿润后的粉床和泡沫。"
+      }
+    ],
+    "original_sha256": "09cf3b07e338d1271f3aabb7843753c0adecd1a3853ee337b59030c6ea54af33"
+  },
+  {
+    "video_id": "coffee-filter",
+    "source_page": "https://mixkit.co/free-stock-video/water-poured-into-a-coffee-filter-816/",
+    "source_media": "https://assets.mixkit.co/videos/816/816-720.mp4",
+    "creator": "Mixkit",
+    "source_description": "water-poured-into-a-coffee-filter-816",
+    "license": "Mixkit Stock Video Free License",
+    "license_url": "https://mixkit.co/license/#videoFree",
+    "processing": "publisher MP4; local evaluation only",
+    "credit": "Publisher credit: Mixkit. Licensed individually; local research playback.",
+    "source_group": "coffee-filter",
+    "title": "细口壶与锥形滤杯",
+    "file": "coffee-filter.mp4",
+    "sha256": "73e953a292881dca011d6ce4c89ac0f887a4f75348ef3afb9663392e87ca70bf",
+    "duration_ms": 24380,
+    "segments": [
+      {
+        "id": "stream",
+        "start_ms": 0,
+        "end_ms": 24300,
+        "action": "用细嘴壶连续向滤纸里的咖啡粉注水，壶嘴移动，粉床起泡。"
+      }
+    ]
+  },
+  {
+    "video_id": "coffee-grounds",
+    "source_page": "https://mixkit.co/free-stock-video/pouring-coffee-grounds-into-a-chemex-filter-100343/",
+    "source_media": "https://assets.mixkit.co/active_storage/video_items/100343/1723061803/100343-video-720.mp4",
+    "creator": "Mixkit",
+    "source_description": "pouring-coffee-grounds-into-a-chemex-filter-100343",
+    "license": "Mixkit Stock Video Free License",
+    "license_url": "https://mixkit.co/license/#videoFree",
+    "processing": "publisher MP4; local evaluation only",
+    "credit": "Publisher credit: Mixkit. Licensed individually; local research playback.",
+    "source_group": "coffee-grounds",
+    "title": "手冲壶中落下的咖啡粉",
+    "file": "coffee-grounds.mp4",
+    "sha256": "60eca7c7a417a95b9fe74d285263b6fd3f8555dd8c13372d00c2e3afc2fb87e1",
+    "duration_ms": 13960,
+    "segments": [
+      {
+        "id": "fill",
+        "start_ms": 0,
+        "end_ms": 13900,
+        "action": "棕色咖啡粉落在玻璃壶口撑开的滤纸里。"
+      }
+    ]
+  },
+  {
+    "video_id": "bike-valve",
+    "source_page": "https://archive.org/details/how-to-remove-a-schrader-valve-core-bosque-mobile-bicycle-repair",
+    "source_media": "https://archive.org/download/how-to-remove-a-schrader-valve-core-bosque-mobile-bicycle-repair/How%20to%20remove%20a%20schrader%20valve%20core.mp4",
+    "creator": "Francisco Elvis Soto",
+    "source_description": "How to remove a Schrader valve core - Bosque Mobile Bicycle Repair",
+    "license": "CC BY-NC-ND 4.0",
+    "license_url": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+    "processing": "unmodified original; local noncommercial research only",
+    "credit": "Original audio and end credits retained.",
+    "source_group": "bike-valve",
+    "title": "美式气嘴的拆装",
+    "file": "bike-valve.mp4",
+    "sha256": "f1e8442f807ee60ac7beae63e8b1022367fcac3617fa6ca49f3c936a4f7e2a9f",
+    "duration_ms": 91050,
+    "segments": [
+      {
+        "id": "tool",
+        "start_ms": 0,
+        "end_ms": 8300,
+        "action": "桌面展示红柄气门芯拆卸工具。"
+      },
+      {
+        "id": "valve",
+        "start_ms": 14200,
+        "end_ms": 21400,
+        "action": "近看车圈内侧伸出的美式气嘴。"
+      },
+      {
+        "id": "remove",
+        "start_ms": 23500,
+        "end_ms": 45100,
+        "action": "将工具插入美式气门嘴并旋转，把阀芯取出。"
+      },
+      {
+        "id": "part",
+        "start_ms": 45400,
+        "end_ms": 51200,
+        "action": "桌面单独展示取出的气门芯。"
+      },
+      {
+        "id": "install",
+        "start_ms": 63100,
+        "end_ms": 88300,
+        "action": "工具回到气门嘴，将气门芯旋回。"
+      }
+    ]
+  },
+  {
+    "video_id": "bike-pump",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Lamicell_electric_air_pump_inflating_a_bicycle_tyre.webm",
+    "source_media": "https://upload.wikimedia.org/wikipedia/commons/c/cf/Lamicell_electric_air_pump_inflating_a_bicycle_tyre.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+    "creator": "JaredMcKenzie",
+    "source_description": "Lamicall portable electric air pump inflating a bicycle tyre. The pump has a digital pressure gauge and a maximum rated pressure of 150 psi.",
+    "license": "CC0",
+    "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "processing": "H.264 MP4, full length; video-only",
+    "credit": "",
+    "source_group": "bike-pump",
+    "title": "便携式电动气筒充气",
+    "file": "bike-pump.mp4",
+    "sha256": "b20dba1e7abe96087887ef6a785c2f7197137e9354348e7f63300de8059e5e2f",
+    "duration_ms": 12650,
+    "segments": [
+      {
+        "id": "hose",
+        "start_ms": 0,
+        "end_ms": 12500,
+        "action": "电动气筒立在轮胎旁，充气软管从机身连向车轮气嘴。"
+      }
+    ],
+    "original_sha256": "f50dd55875a068b02f5e3bf48ca9e1ff85c540f09b1c8af1947dc72cf94cae9a"
+  },
+  {
+    "video_id": "bike-wheel",
+    "source_page": "https://urbanists.video/videos/watch/b7126726-0bdc-4929-89bb-92495398d94e",
+    "source_media": "https://cdn.urbanists.video/streaming-playlists/hls/b7126726-0bdc-4929-89bb-92495398d94e/33884428-3856-46d5-b5e1-a5f13d413cff-480-fragmented.mp4",
+    "creator": "Sam Whited",
+    "source_description": "Cameron teaches you how to true a wheel with zip ties.",
+    "license": "CC BY (publisher licence ID 1)",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "processing": "publisher MP4, full length",
+    "credit": "Cameron demonstrates the procedure.",
+    "source_group": "bike-wheel",
+    "title": "用扎带校正车轮",
+    "file": "bike-wheel.mp4",
+    "sha256": "0669526b6ba767638ae931ef1aa8f093e59b981c0c16b419e5e923d59e1da75e",
+    "duration_ms": 117970,
+    "segments": [
+      {
+        "id": "pointer",
+        "start_ms": 4700,
+        "end_ms": 25500,
+        "action": "前叉上扎着一条黑色扎带，尾端靠近轮圈边缘，车轮转动时可以对照间隙。"
+      },
+      {
+        "id": "runout",
+        "start_ms": 29000,
+        "end_ms": 40600,
+        "action": "戴手套的手指出轮圈与扎带间距发生变化的位置。"
+      },
+      {
+        "id": "spoke",
+        "start_ms": 54000,
+        "end_ms": 68400,
+        "action": "手在辐条靠轮圈的一端进行调整。"
+      },
+      {
+        "id": "recheck",
+        "start_ms": 70600,
+        "end_ms": 98900,
+        "action": "转动车轮，再次观察扎带尾端和轮圈的距离。"
+      }
+    ]
+  },
+  {
+    "video_id": "bike-chain",
+    "source_page": "https://archive.org/details/how-to-clean-your-bicycle-chain-in-10-minutes",
+    "source_media": "https://archive.org/download/how-to-clean-your-bicycle-chain-in-10-minutes/How%20To%20Clean%20Your%20Bicycle%20Chain%20In%2010%20Minutes.mp4",
+    "creator": "Francisco Elvis Soto",
+    "source_description": "How To Clean Your Bicycle Chain In 10 Minutes",
+    "license": "CC BY-NC-ND 4.0",
+    "license_url": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+    "processing": "unmodified original; local noncommercial research only",
+    "credit": "Original audio and end credits retained.",
+    "source_group": "bike-chain",
+    "title": "自行车传动系统的清洁与润滑",
+    "file": "bike-chain.mp4",
+    "sha256": "dea6b01d07f8b42c3507267d1d1cf0810bca6e7c063e9f64a9653d5b9e4c469e",
+    "duration_ms": 1085320,
+    "segments": [
+      {
+        "id": "dirty",
+        "start_ms": 10000,
+        "end_ms": 40000,
+        "action": "近看附着污垢的链条与后飞轮。"
+      },
+      {
+        "id": "supplies",
+        "start_ms": 47000,
+        "end_ms": 64000,
+        "action": "桌面展示带绿盖的润滑瓶、清洁喷雾和抹布。"
+      },
+      {
+        "id": "degrease-intro",
+        "start_ms": 101000,
+        "end_ms": 107000,
+        "action": "对着飞轮喷脱脂剂。"
+      },
+      {
+        "id": "lube-intro",
+        "start_ms": 113500,
+        "end_ms": 119800,
+        "action": "把小瓶倒过来对准链条，同时用另一只手转脚踏。"
+      },
+      {
+        "id": "wipe-intro",
+        "start_ms": 122600,
+        "end_ms": 126200,
+        "action": "用白布包住运动的链条，擦掉表面余油。"
+      },
+      {
+        "id": "before-after",
+        "start_ms": 171000,
+        "end_ms": 183000,
+        "action": "并排比较清理前后的飞轮。"
+      },
+      {
+        "id": "degrease",
+        "start_ms": 550000,
+        "end_ms": 579500,
+        "action": "向传动件喷清洁剂，转动曲柄使其铺开。"
+      },
+      {
+        "id": "brush",
+        "start_ms": 601800,
+        "end_ms": 616800,
+        "action": "用刷子夹住链条，另一只手旋转脚踏。"
+      },
+      {
+        "id": "clean",
+        "start_ms": 623000,
+        "end_ms": 644000,
+        "action": "把抹布贴在循环转动的链条上擦去污垢。"
+      },
+      {
+        "id": "floss",
+        "start_ms": 698000,
+        "end_ms": 721000,
+        "action": "将布条穿过后飞轮齿片间隙并来回拉动。"
+      },
+      {
+        "id": "bottle",
+        "start_ms": 856000,
+        "end_ms": 860400,
+        "action": "向镜头展示蓝色标签的润滑油瓶，指出后部齿轮位置。"
+      },
+      {
+        "id": "lube",
+        "start_ms": 863800,
+        "end_ms": 880800,
+        "action": "倒置润滑油瓶，瓶嘴靠近飞轮上方的链条，同时转动脚踏，让润滑油沿链条分布。"
+      },
+      {
+        "id": "wipe",
+        "start_ms": 892000,
+        "end_ms": 906000,
+        "action": "换干净的布包住链条，转动脚踏，擦去外侧多余的润滑油。"
+      },
+      {
+        "id": "rim",
+        "start_ms": 941000,
+        "end_ms": 957000,
+        "action": "用布清洁车轮轮圈。"
+      }
+    ]
+  }
+]
